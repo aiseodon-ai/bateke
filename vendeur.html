@@ -47,14 +47,17 @@
 <small style="color:#999">Offline max 12h - Lien:?shop=Menkao1</small><br><button id="btnInstall2" style="background:#facc15;color:#000;padding:8px 14px;border-radius:20px;font-size:12px;font-weight:bold;margin-top:10px;display:block;width:100%" onclick="installerApp()">📲 Installer icône sur bureau</button><br>
 <button onclick="logoutAll()" style="background:none;border:none;color:#999;font-size:11px;margin-top:10px">Déconnecter</button>
 </div></div>
-<div id="changePinOverlay"><div style="background:#fff;border-radius:16px;padding:20px;max-width:340px;width:100%;text-align:center;border:3px solid #facc15">
-<h3 style="color:#b45309">⚠️ PIN Temporaire</h3><p style="font-size:13px">Crée ton PIN perso maintenant.</p>
-<p style="font-size:12px">Ancien: <span id="oldPinDisplay" style="font-weight:bold"></span></p>
-<input id="newPin1" type="password" inputmode="numeric" placeholder="Nouveau PIN (4 chiffres min)" style="text-align:center;font-size:18px;letter-spacing:4px">
-<input id="newPin2" type="password" inputmode="numeric" placeholder="Confirme" style="text-align:center;font-size:18px;letter-spacing:4px">
-<button class="btn btn-g" onclick="doChangePinForce()">✅ VALIDER</button>
-<p id="changePinMsg" style="color:red;font-size:12px"></p>
-</div></div>
+<div id="changePinOverlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.85);z-index:99999;align-items:center;justify-content:center">
+  <div style="background:#fff;border-radius:16px;padding:20px;max-width:340px;width:100%;text-align:center;border:3px solid #facc15">
+    <h3 style="color:#b45309">🔑 Change ton PIN</h3>
+    <p style="font-size:13px">Crée ton PIN perso maintenant.</p>
+    <p style="font-size:12px">Vendeur : <b id="oldPinDisplay"></b><br><small style="color:#666">Ton patron ne connaîtra pas ton nouveau PIN.</small></p>
+    <input id="newPin1" type="password" inputmode="numeric" placeholder="Nouveau PIN (4 chiffres min)" style="text-align:center;font-size:18px;letter-spacing:4px;width:100%;padding:10px;margin:6px 0;border-radius:10px;border:1px solid #ddd">
+    <input id="newPin2" type="password" inputmode="numeric" placeholder="Confirme" style="text-align:center;font-size:18px;letter-spacing:4px;width:100%;padding:10px;margin:6px 0;border-radius:10px;border:1px solid #ddd">
+    <button class="btn btn-g" onclick="doChangePinForce()" style="width:100%">✅ VALIDER</button>
+    <p id="changePinMsg" style="color:red;font-size:12px"></p>
+  </div>
+</div>
 <header><h3 style="margin:0">🛒 V5.6.5 SECURE - <span id="shopName"></span> - <small id="vendeurName" style="background:#fff;color:#0b5e2f;padding:2px 6px;border-radius:6px"></small> <small id="badgeAbo" style="background:#111;color:#22c55e;padding:3px 8px;border-radius:12px;font-size:10px;display:none"></small></h3>
 <div style="display:flex;gap:5px;justify-content:center;margin-top:6px;flex-wrap:wrap">
 <select id="shopSel" onchange="switchShop()" style="width:110px"></select>
