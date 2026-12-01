@@ -1,4 +1,5 @@
-// js/patron/auth.js - V8.2 STABLE PER-BOUTIQUE + MUSTCHANGEPIN PROTÉGÉ
+// js/patron/auth.js - V8.3 SAFE - Basé sur V8.2 STABLE PER-BOUTIQUE + MUSTCHANGEPIN PROTÉGÉ
+// AJOUT UNIQUEMENT : Anti brute-force OWASP / NIST - 5 échecs = 15 min. Le reste est IDENTIQUE à V8.2
 // RÈGLES SAAS RESPECTÉES :
 // 1. mustChangePin = SACRÉ. DG ne connait jamais le vrai PIN. On ne l'enlève pas.
 // 2. Abonnement = PAR BOUTIQUE. 4 boutiques = 4 expire séparés. Une bloquée ne bloque pas les autres.
@@ -7,6 +8,30 @@ import { STATE } from '../core/state.js';
 import { setPresenceOnline, setPresenceOffline } from '../core/presence.js';
 
 function hashPinV10(pin){ return btoa(pin+"|BATEKE_SALT_V10"); }
+
+// === ANTI BRUTE-FORCE - OWASP / NIST - Par appareil, pas par compte ===
+// On bloque le téléphone qui attaque, pas le patron. Sinon un concurrent bloque ton patron.
+// Le patron avec son bon PIN débloque tout seul. Le mode Support DG bypass pour aider.
+function getTentativeKeyPatron(){ return 'bateke_tentative_patron'; }
+function getTentativesPatron(){
+  try{ return JSON.parse(localStorage.getItem(getTentativeKeyPatron()) || '{"count":0,"until":0}'); }catch(e){ return {count:0, until:0}; }
+}
+function saveTentativesPatron(obj){ localStorage.setItem(getTentativeKeyPatron(), JSON.stringify(obj)); }
+function resetTentativesPatron(){ localStorage.removeItem(getTentativeKeyPatron()); }
+function recordEchecPatron(msgEl){
+  let t = getTentativesPatron();
+  t.count = (t.count || 0) + 1;
+  if(t.count >= 5){
+    t.until = Date.now() + 15*60*1000; // 15 min
+    t.count = 0;
+    saveTentativesPatron(t);
+    if(msgEl){ msgEl.style.color='red'; msgEl.innerText='🚫 Trop de tentatives. Bloqué 15 min.'; }
+    return true;
+  }
+  saveTentativesPatron(t);
+  if(msgEl){ msgEl.style.color='red'; msgEl.innerText='PIN incorrect. Tentative ' + t.count + '/5'; }
+  return false;
+}
 
 // --- VERROU PAR BOUTIQUE - Utilisé au login + à chaque changement de boutique ---
 async function checkAboBoutique(boutique, patronData, patronId){
@@ -151,6 +176,16 @@ export async function loginPat(){
 
   let pin = pinEl?.value?.trim();
   if(!pin){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='PIN requis'; } return; }
+
+  // === ANTI BRUTE-FORCE V8.3 - AVANT TOUT, APRÈS SUPPORT ===
+  // Si le téléphone est bloqué, on n'essaie même pas Firebase. Ça évite de brûler des lectures.
+  let tentPatron = getTentativesPatron();
+  if(tentPatron.until && Date.now() < tentPatron.until){
+    let reste = Math.ceil((tentPatron.until - Date.now())/60000);
+    if(msgEl){ msgEl.style.color='red'; msgEl.innerText='⏳ Trop de tentatives. Réessaie dans '+reste+' min'; }
+    return;
+  }
+
   if(msgEl){ msgEl.style.color='#f59e0b'; msgEl.innerText='⏳ Vérification en cours...'; }
   try{ if(!firebase.auth().currentUser) await firebase.auth().signInAnonymously(); }catch(e){}
   
@@ -175,7 +210,12 @@ export async function loginPat(){
     }
   }
   
-  if(!patronData){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText=`❌ PIN introuvable`; } sessionStorage.clear(); localStorage.removeItem('BATEKE_PIN'); if(pinEl) pinEl.value=''; return; }
+  // CORRIGÉ V8.3 : On ne dit plus "PIN introuvable", on dit "PIN incorrect" - Anti-énumération
+  // On compte l'échec, on ne logue jamais le PIN tapé
+  if(!patronData){ recordEchecPatron(msgEl); sessionStorage.clear(); localStorage.removeItem('BATEKE_PIN'); if(pinEl) pinEl.value=''; return; }
+
+  // Le PIN était bon, on efface les échecs - même si mustChangePin ou abonnement bloquent après
+  resetTentativesPatron();
 
   if(patronData.mustChangePin && patronData.tempPinExpire && Date.now() > patronData.tempPinExpire){
     if(msgEl){ msgEl.style.color='red'; msgEl.innerText=`⏳ PIN temporaire expiré. Demande à DG de régénérer.`; } return;
@@ -296,4 +336,4 @@ window.exitSupport = function(){
 
 window.loginPat = loginPat;
 window.logoutPat = logoutPat;
-console.log("✅ auth.js V8.2 STABLE PER-BOUTIQUE + MUSTCHANGEPIN PROTÉGÉ");
+console.log("✅ auth.js V8.3 SAFE PER-BOUTIQUE + MUSTCHANGEPIN PROTÉGÉ + ANTI BRUTE-FORCE");
