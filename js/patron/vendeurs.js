@@ -30,9 +30,19 @@ export function createVendeur(){
   let pin=document.getElementById('vPin')?.value.trim(); 
   let nom=document.getElementById('vNom')?.value.trim();
   if(!pin||!nom){alert('PIN et Nom requis'); return;}
+  if(pin.length < 4){ alert('PIN 4 chiffres min'); return; }
   let h=hashVendeurPin(pin);
-  db.ref('shops/'+SHOP+'/vendeurs/'+pin).set({nom:nom,pinHash:h,actif:true,created:new Date().toISOString()}).then(()=>{
-    alert('✅ Vendeur créé: '+nom+' -> '+h); 
+  // ON GARDE TON HASH, ON AJOUTE JUSTE LES 3 CHAMPS QUI MANQUAIENT
+  db.ref('shops/'+SHOP+'/vendeurs/'+pin).set({
+    nom: nom,
+    pin: pin,
+    pinHash: h,
+    actif: true,
+    mustChangePin: true, // <-- C'EST ÇA QUI MANQUAIT
+    tempPinExpire: Date.now() + (10*60*1000), // 10 min pour changer, sinon il demande au patron de régénérer
+    created: new Date().toISOString()
+  }).then(()=>{
+    alert('✅ Vendeur créé: '+nom+' -> '+h+'\nIl devra changer son PIN à la 1ère connexion'); 
     renderVendeurs();
     document.getElementById('vPin').value=''; document.getElementById('vNom').value='';
   });
@@ -62,8 +72,8 @@ export function voirLogsVendeur(pin){
 }
 
 export function copyLien(){
-  let l=document.getElementById('lienV')?.innerText||`vendeur.html?shop=${SHOP}`;
-  navigator.clipboard.writeText(l).then(()=>alert('Lien copié: '+l));
+  let l = `vendeur.html?shop=${SHOP}`;
+  navigator.clipboard.writeText(l).then(()=>alert('Lien copié: '+l+'\nEnvoie aussi le PIN temporaire au vendeur par WhatsApp'));
 }
 
 window.renderVendeurs=renderVendeurs; 
