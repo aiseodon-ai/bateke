@@ -1,5 +1,5 @@
-// js/vendeur/modules/auth.js - V5.6.6 SAFE - Basé sur V5.6.5 STABLE + PAUSE PATRON V10.9
-// CHANGEMENT UNIQUEMENT : + mustChangePin + abonnement + anti-cache supprimé. Le reste est IDENTIQUE à V5.6.5
+// js/vendeur/modules/auth.js - V5.6.7 SAFE - Basé sur V5.6.6 qui marche
+// AJOUT UNIQUEMENT : Anti brute-force OWASP / NIST - 5 échecs = 15 min. Le reste est IDENTIQUE à V5.6.6
 import { STATE } from '../core/state.js';
 import { setPresenceOnline } from '../core/presence.js';
 
@@ -18,6 +18,33 @@ function hashVendeurPin(pin){
 let TEMP_OLD_PIN = null;
 let TEMP_OLD_DATA = null;
 let TEMP_SHOP = null;
+
+// === ANTI BRUTE-FORCE - OWASP / NIST - Par téléphone + par boutique, pas par PIN ===
+// On bloque l'appareil qui attaque, pas le vendeur. Sinon un concurrent bloque ton vendeur.
+function getTentativeKey(shop){ return 'bateke_tentative_' + shop; }
+function getTentatives(shop){
+  try{ return JSON.parse(localStorage.getItem(getTentativeKey(shop)) || '{"count":0,"until":0}'); }catch(e){ return {count:0, until:0}; }
+}
+function saveTentatives(shop, obj){ localStorage.setItem(getTentativeKey(shop), JSON.stringify(obj)); }
+function resetTentatives(shop){ localStorage.removeItem(getTentativeKey(shop)); }
+function recordEchec(shop, msg){
+  let t = getTentatives(shop);
+  t.count = (t.count || 0) + 1;
+  if(t.count >= 5){
+    t.until = Date.now() + 15*60*1000; // 15 min
+    t.count = 0;
+    saveTentatives(shop, t);
+    // Log SANS PIN - On ne logue jamais le PIN tapé
+    if(window.db){
+      window.db.ref('shops/'+shop+'/superLogs').push({ ts: Date.now(), action:'LOGIN_ECHEC_5X', detail: '5 tentatives échouées sur ' + shop, role:'SYSTEME', shop: shop }).catch(()=>{});
+    }
+    if(msg) msg.innerText = '🚫 Trop de tentatives. Bloqué 15 min.';
+    return true;
+  }
+  saveTentatives(shop, t);
+  if(msg) msg.innerText = 'PIN incorrect. Tentative ' + t.count + '/5';
+  return false;
+}
 
 function getLockedShop(vendeurData, currentShop){
   return vendeurData?.boutique || vendeurData?.shop || vendeurData?.boutique_assignee || vendeurData?.shopName || currentShop;
@@ -90,7 +117,7 @@ async function isShopPausedByPatron(shop){
   }catch(e){ return {paused:false}; }
 }
 
-// === NOUVEAU : CHANGEMENT PIN FORCÉ - Utilise TON hash, ne logue pas les PIN ===
+// === CHANGEMENT PIN FORCÉ - Utilise TON hash, ne logue pas les PIN - INTACT V5.6.6 ===
 export async function doChangePinForce(){
   let n1 = (document.getElementById('newPin1')?.value||'').toString().replace(/\D/g,'').trim();
   let n2 = (document.getElementById('newPin2')?.value||'').toString().replace(/\D/g,'').trim();
@@ -139,8 +166,23 @@ export async function doLogin(){
   if(!pin){ msg.innerText='PIN requis'; return; }
   
   let currentShop = new URLSearchParams(window.location.search).get('shop') || 'Menkao2';
-  console.log("Tentative PIN", pin, "shop", currentShop);
+  // CORRIGÉ V5.6.7 : On ne logue plus le PIN dans la console
+  console.log("Tentative login shop", currentShop);
   msg.innerText='Vérification...';
+
+  // === ANTI BRUTE-FORCE - AVANT TOUT, SAUF POUR LE PATRON ===
+  // Le patron avec son bon PIN peut toujours débloquer, sinon un attaquant bloque la boutique.
+  if(pin !== PATRON_PIN){
+    let tent = getTentatives(currentShop);
+    if(tent.until && Date.now() < tent.until){
+      let reste = Math.ceil((tent.until - Date.now())/60000);
+      msg.innerText = '⏳ Trop de tentatives. Réessaie dans '+reste+' min';
+      return;
+    }
+  } else {
+    // Le patron entre avec son bon PIN, on efface le compteur d'attaque
+    resetTentatives(currentShop);
+  }
 
   // === NOUVELLE OPTION PAUSE PATRON V10.9 - AVANT TOUT - INTACT ===
   if(pin !== PATRON_PIN){
@@ -193,13 +235,12 @@ export async function doLogin(){
     return;
   }
 
-  // === 2. VENDEUSE NORMALE - C'EST ICI QUE ÇA CHANGE, LE RESTE EST IDENTIQUE ===
+  // === 2. VENDEUSE NORMALE - INTACT V5.6.6, SAUF MESSAGE "PIN incorrect" ===
   let cacheKey = 'bateke_vendeurs_'+currentShop;
   let cached = {};
   try{ cached = JSON.parse(localStorage.getItem(cacheKey)||'{}'); }catch(e){}
 
   // --- 2A. SI ON EST ONLINE, ON VA D'ABORD VOIR FIREBASE, PAS LE CACHE ---
-  // C'est ça qui corrige : vendeur supprimé qui continue, mustChangePin qui ne se déclenche pas, abonnement expiré qui entre
   if(navigator.onLine && window.db){
     try{
       // Vérif abonnement AVANT d'ouvrir
@@ -216,7 +257,8 @@ export async function doLogin(){
       }
       let snap = await window.db.ref('shops/'+currentShop+'/vendeurs/'+pin).once('value');
       let v = snap.val();
-      if(!v){ msg.innerText='PIN inconnu'; return; }
+      // CORRIGÉ V5.6.7 : On ne dit plus "PIN inconnu", on dit "PIN incorrect" - Anti-énumération
+      if(!v){ recordEchec(currentShop, msg); return; }
       if(v.actif === false){ msg.innerText='🚫 ACCÈS RÉVOQUÉ'; return; }
       if(v.mustChangePin === true && v.tempPinExpire && Date.now() > v.tempPinExpire){
         msg.innerText='⏳ PIN temporaire expiré. Demande à ton patron de régénérer.';
@@ -232,12 +274,16 @@ export async function doLogin(){
         let overlay = document.getElementById('changePinOverlay');
         if(overlay) overlay.style.display='flex';
         msg.innerText='';
+        // Le PIN était bon, on efface les échecs
+        resetTentatives(currentShop);
         return;
       }
       // OK - On met à jour le cache et on entre - COMME AVANT
       cached[pin]=v;
       localStorage.setItem(cacheKey, JSON.stringify(cached));
       localStorage.setItem('bateke_last_auth_'+currentShop, Date.now().toString());
+      // Le PIN était bon, on efface les échecs
+      resetTentatives(currentShop);
       STATE.CURRENT_VENDEUR={pin, nom:v.nom||pin, boutique:currentShop, ...v, isPatron:false};
       window.CURRENT_VENDEUR=STATE.CURRENT_VENDEUR;
       localStorage.setItem('vendeur_session_'+currentShop, JSON.stringify({pin, ts:Date.now()}));
@@ -280,6 +326,8 @@ export async function doLogin(){
       return;
     }
     let v = cached[pin];
+    // Le PIN était bon en cache, on efface les échecs
+    resetTentatives(currentShop);
     STATE.CURRENT_VENDEUR={pin, nom:v.nom||pin, boutique:currentShop, ...v, isPatron:false};
     window.CURRENT_VENDEUR=STATE.CURRENT_VENDEUR;
     document.getElementById('loginOverlay').style.display='none';
@@ -289,7 +337,8 @@ export async function doLogin(){
     setPresenceOnline();
     return;
   }
-  msg.innerText='🔴 OFFLINE: PIN non en cache ou bloqué';
+  // CORRIGÉ V5.6.7 : Même message en offline, on ne dit pas si le PIN existe
+  recordEchec(currentShop, msg);
 }
 
 export function logoutAll(){ 
@@ -320,4 +369,4 @@ export function switchShop(){
 }
 
 window.doLogin=doLogin; window.doChangePinForce=doChangePinForce; window.logoutAll=logoutAll; window.switchShop=switchShop;
-console.log("auth.js V5.6.6 SAFE + PAUSE PATRON V10.9 OK");
+console.log("auth.js V5.6.7 SAFE + PAUSE PATRON V10.9 + ANTI BRUTE-FORCE OK");
