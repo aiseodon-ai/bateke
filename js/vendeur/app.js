@@ -1,5 +1,6 @@
 // js/vendeur/app.js - ORCHESTRATEUR FINAL V5.6.4 - APP CHECK FIX
-import "./core/firebase.js";
+//import "./core/firebase.js";
+import "../core/firebase.js?v=6.4-APPCHECK-2";
 import { STATE } from "./core/state.js";
 
 // ✅ APP CHECK VENDEUR - DOIT ÊTRE JUSTE APRES FIREBASE
