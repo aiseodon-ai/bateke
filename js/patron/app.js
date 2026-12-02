@@ -1,6 +1,6 @@
 // app.js - ORCHESTRATEUR V6.8 FIX BOUCLE LOGIN
-//import "../core/firebase.js";
-import "../core/firebase.js?v=6.4-APPCHECK-2";
+import "../core/firebase.js";
+//import "../core/firebase.js?v=6.4-APPCHECK-2";
 import "../core/state.js";
 import "./sync.js";
 import "./auth.js";
