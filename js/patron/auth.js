@@ -50,15 +50,29 @@ function resetTotalEchec(){ localStorage.removeItem('bateke_total_echec_patron')
 
 // --- VERROU PAR BOUTIQUE ---
 async function checkAboBoutique(boutique, patronData, patronId){
+  // V8.6 : STRICTEMENT PAR BOUTIQUE. Plus de fallback global.
+  // Avant, si la boutique n'avait pas de expire, on prenait abonnement_fin du patron
+  // qui pouvait être celui d'une AUTRE boutique à jour. Ça débloquait une boutique expirée.
   let expirePatron = 0;
-  try{ expirePatron = patronData.boutiques?.[boutique]?.expire || patronData.abonnement_fin || 0; }catch(e){}
+  try{
+    if(patronData.boutiques && patronData.boutiques[boutique] && patronData.boutiques[boutique].expire){
+      expirePatron = patronData.boutiques[boutique].expire;
+    } else if(patronData.boutique === boutique && patronData.abonnement_fin){
+      // Seulement si le patron n'a qu'UNE seule boutique et que c'est celle-ci
+      expirePatron = patronData.abonnement_fin;
+    } else {
+      expirePatron = 0;
+    }
+  }catch(e){}
   let expireShop = 0;
   try{
     let snapShop = await window.db.ref('shops/'+boutique+'/abonnements/expire').once('value');
     expireShop = snapShop.val() || 0;
     if(typeof expireShop === 'string') expireShop = parseInt(expireShop,10) || new Date(expireShop).getTime() || 0;
   }catch(e){}
+  // On prend le plus grand des 2 SOURCES DE LA MÊME BOUTIQUE, pas du patron global
   let expireFinal = Math.max(expirePatron, expireShop);
+  console.log("🔍 ABO CHECK", boutique, "patronBoutique:", expirePatron, "shop:", expireShop, "final:", expireFinal, new Date(expireFinal).toLocaleDateString());
   return expireFinal;
 }
 
@@ -381,29 +395,20 @@ window.exitSupport = function(){
 let _aboAutoCheckDone = false;
 function _autoCheckAboPatron(){
   if(_aboAutoCheckDone) return;
-  // Ne pas contrôler si on est sur l'écran login (pas encore connecté)
-  // On contrôle seulement si une session patron existe déjà
   let hasSession = false;
   try{ hasSession = !!(sessionStorage.getItem('BATEKE_PIN') || localStorage.getItem('patron_session') || localStorage.getItem('BATEKE_LAST_PIN')); }catch(e){}
   if(!hasSession) return;
-  // Ne pas contrôler en mode support DG, ne pas contrôler si on est déjà sur la page abonnement
   if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
   if(location.pathname.includes('/abonnement')) return;
   if(window.BATEKE_ABO_BYPASS) return;
-  // Attendre Firebase
   if(!window.db){ setTimeout(_autoCheckAboPatron, 500); return; }
   _aboAutoCheckDone = true;
-  // On laisse 800ms au loginPat() normal si l'utilisateur est en train de taper son PIN,
-  // mais si après 800ms on est toujours avec une session et que le login est caché, c'est qu'on est auto-connecté.
-  setTimeout(async ()=>{
-    try{
-      let loginDiv = document.getElementById('loginPat');
-      let isLoginVisible = loginDiv && loginDiv.style.display !== 'none' && getComputedStyle(loginDiv).display !== 'none';
-      // Si l'écran login est visible, l'utilisateur n'est pas encore entré, on ne force rien, loginPat() fera le contrôle.
-      if(isLoginVisible) { _aboAutoCheckDone = false; return; }
-      await checkAboCurrentBoutique();
-    }catch(e){}
-  }, 800);
+  // On réessaie 3 fois à 1s, 2s, 3s : le temps que initApp() cache le login et mette la session
+  [1000, 2000, 3500].forEach((delai)=>{
+    setTimeout(async ()=>{
+      try{ await checkAboCurrentBoutique(); }catch(e){}
+    }, delai);
+  });
 }
 if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', _autoCheckAboPatron); } else { _autoCheckAboPatron(); }
 // Re-contrôle toutes les 5 min : abonnement qui expire pendant que l'onglet est ouvert
