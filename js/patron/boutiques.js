@@ -1,4 +1,5 @@
-// js/patron/boutiques.js - V10.9 BOUTON BLOQUER TEMPORAIRE PAR PATRON
+// js/patron/boutiques.js - V10.10 BOUTON BLOQUER TEMPORAIRE PAR PATRON
+// CORRIGÉ V10.10 : selectShop() contrôle aussi l'abonnement, comme switchShop(). Avant, selectShop() bypassait le verrou.
 import { STATE } from "../core/state.js";
 
 function toTime(v){ if(!v) return 0; if(typeof v==='number') return v; if(typeof v==='string' && /^\d{12,}$/.test(v)) return parseInt(v,10); let d=new Date(v).getTime(); return isNaN(d)?0:d; }
@@ -75,7 +76,6 @@ function renderBoutiques(){
 
         if(isActive) { border='2px solid #0b5e2f'; bg=isPaused?'#f1f5f9':'#f0fdf4'; }
 
-        // BOUTON PRINCIPAL = BLOQUER / REOUVRIR
         let btnBlock = '';
         if(isPaused){
           btnBlock = `<button class="btn" style="width:auto;padding:6px 12px;font-size:11px;background:#22c55e;color:#fff" onclick="window.toggleBlockShop('${shop}', false)">▶️ Réouvrir boutique</button>`;
@@ -97,7 +97,6 @@ function renderBoutiques(){
         </div>`;
       }).join('');
     }
-    // ... reste identique pour elLinks
     let elLinks = document.getElementById('allLinks');
     if(elLinks && shops.length>0){
       let baseV = base + 'vendeur.html';
@@ -116,7 +115,7 @@ function renderBoutiques(){
         </div>`;
       }).join('');
     }
-  }catch(e){ console.error('V10.9', e); }
+  }catch(e){ console.error('V10.10', e); }
 }
 
 export function toggleBlockShop(shop, shouldBlock){
@@ -130,7 +129,28 @@ export function toggleBlockShop(shop, shouldBlock){
   });
 }
 
-export function selectShop(shop){
+// V10.10 : selectShop() vérifie l'abonnement AVANT d'ouvrir, comme switchShop()
+// Avant, selectShop() ouvrait sans contrôle. Si un autre bouton l'appelait, il bypassait le verrou.
+export async function selectShop(shop){
+  if(!shop) return;
+  // Ne pas re-contrôler si on est déjà sur cette boutique et qu'on vient de la valider
+  let current = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE');
+  if(shop !== current){
+    // On met la nouvelle boutique en session TEMPORAIRE pour que le verrou la contrôle, elle, pas l'ancienne
+    sessionStorage.setItem('BATEKE_BOUTIQUE', shop);
+    localStorage.setItem('BATEKE_BOUTIQUE', shop);
+    let ok = true;
+    try{ if(window.checkAboCurrentBoutique){ ok = await window.checkAboCurrentBoutique(); } }catch(e){ ok = true; }
+    if(!ok){
+      // Bloquée : goAbonnement a déjà lancé la redirection. On remet l'ancienne boutique.
+      if(current){
+        sessionStorage.setItem('BATEKE_BOUTIQUE', current);
+        localStorage.setItem('BATEKE_BOUTIQUE', current);
+        let sel = document.getElementById('shopSel'); if(sel) sel.value = current;
+      }
+      return;
+    }
+  }
   if(CACHE_PAUSE[shop]){ if(!confirm(`⏸️ ${shop} est en PAUSE (bloquée par toi).\nTu veux quand même l'ouvrir pour gérer?`)) return; }
   if(window.STATE && window.STATE.setShop) window.STATE.setShop(shop);
   else if(STATE && STATE.setShop) STATE.setShop(shop);
@@ -140,14 +160,11 @@ export function selectShop(shop){
   try{ if(window.updateLabels) window.updateLabels(); }catch(e){}
   try{ if(window.refreshAll) window.refreshAll(); }catch(e){}
   try{ renderBoutiques(); }catch(e){}
-  // CORRECTION V4.9.28 DG : Recharger IA au changement de boutique, comme les autres onglets
   try{
-    // Si tu as une fonction globale IA qui recharge tout, on l'appelle en priorité
     if(typeof window.refreshIA === 'function') window.refreshIA();
     else if(typeof window.IA_reload === 'function') window.IA_reload();
     else if(typeof window.renderIA === 'function') window.renderIA();
     else {
-      // Sinon, on prévient l'onglet IA par un événement, il se rechargera tout seul
       window.dispatchEvent(new CustomEvent('menkao-shop-changed', {detail:{shop:shop}}));
     }
   }catch(e){ console.log('IA reload shop', e); }
@@ -157,35 +174,24 @@ export async function switchShop(){
   if(!sel) return;
   let nouvelleBoutique = sel.value;
   let ancienneBoutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || nouvelleBoutique;
-
-  // Si c'est la même boutique, on ne re-contrôle pas
   if(nouvelleBoutique === ancienneBoutique){
     selectShop(nouvelleBoutique);
     return;
   }
-
-  // On met la nouvelle boutique en session TEMPORAIRE pour que le verrou la contrôle, elle, pas l'ancienne
   sessionStorage.setItem('BATEKE_BOUTIQUE', nouvelleBoutique);
   localStorage.setItem('BATEKE_BOUTIQUE', nouvelleBoutique);
-
-  // Verrou PAR BOUTIQUE - la même que le badge
   let ok = true;
   try{
     if(window.checkAboCurrentBoutique){
       ok = await window.checkAboCurrentBoutique();
     }
   }catch(e){ ok = true; }
-
   if(!ok){
-    // Bloquée : on remet l'ancienne boutique dans le menu, on ne charge pas la nouvelle
-    // goAbonnement a déjà été lancé par checkAboCurrentBoutique
     sel.value = ancienneBoutique;
     sessionStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
     localStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
     return;
   }
-
-  // Payée : on ouvre vraiment la boutique
   selectShop(nouvelleBoutique);
 }
 export function createShop(){ let n=document.getElementById('newShop').value.trim(); if(!n) return; let sid=n.replace(/[^a-zA-Z0-9_-]/g,'')||n; if(window.ALL_DATA && window.ALL_DATA[sid]){ alert('Existe déjà'); return; } firebase.database().ref('shops/'+sid+'/config').set({nom:n,id:sid,created:new Date().toISOString(),owner:localStorage.getItem('BATEKE_PIN')||''}).then(()=> firebase.database().ref('shops/'+sid+'/abonnements').set({expire:0, statut:'bloqué'})).then(()=>{ alert('✅ Créée: '+n+' (à payer)'); location.reload(); }); }
@@ -197,4 +203,4 @@ export function shareWhatsApp(shop){ let origin=location.origin; if(origin.index
 export function openQR(shop){ let div=document.getElementById('qr_'+shop); if(!div) return; if(div.style.display!=='none'){ div.style.display='none'; return; } let origin=location.origin; if(origin.indexOf('file')===0) origin='https://aiseodon-ai.github.io/bateke'; let base=origin+location.pathname.replace(/\/patron\/.*|\/index\.html.*/,'')+'/'; base=base.replace(/patron\/$/,''); let lien=base+'vendeur.html?shop='+encodeURIComponent(shop); div.innerHTML='<img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data='+encodeURIComponent(lien)+'" style="border:8px solid #fff;border-radius:12px"><br><small>'+lien+'</small>'; div.style.display='block'; }
 
 window.selectShop = selectShop; window.switchShop = switchShop; window.renderBoutiques = renderBoutiques; window.toggleBlockShop = toggleBlockShop; window.createShop = createShop; window.payerBoutique = payerBoutique; window.renommerBoutique = renommerBoutique; window.supprimerBoutique = supprimerBoutique; window.copyInput = copyInput; window.shareWhatsApp = shareWhatsApp; window.openQR = openQR;
-console.log('✅ V10.9 BOUTON BLOQUER PAR PATRON');
+console.log('✅ V10.10 BOUTON BLOQUER PAR PATRON + VERROU ABO DANS selectShop');
