@@ -133,23 +133,20 @@ export function toggleBlockShop(shop, shouldBlock){
 // Avant, selectShop() ouvrait sans contrôle. Si un autre bouton l'appelait, il bypassait le verrou.
 export async function selectShop(shop){
   if(!shop) return;
-  // Ne pas re-contrôler si on est déjà sur cette boutique et qu'on vient de la valider
+  // V10.11 : ON CONTRÔLE TOUJOURS, même si c'est la même boutique.
+  // C'est le cas Test 2 : tu recharges déjà sur Testsho2 expirée, il faut quand même bloquer.
   let current = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE');
-  if(shop !== current){
-    // On met la nouvelle boutique en session TEMPORAIRE pour que le verrou la contrôle, elle, pas l'ancienne
-    sessionStorage.setItem('BATEKE_BOUTIQUE', shop);
-    localStorage.setItem('BATEKE_BOUTIQUE', shop);
-    let ok = true;
-    try{ if(window.checkAboCurrentBoutique){ ok = await window.checkAboCurrentBoutique(); } }catch(e){ ok = true; }
-    if(!ok){
-      // Bloquée : goAbonnement a déjà lancé la redirection. On remet l'ancienne boutique.
-      if(current){
-        sessionStorage.setItem('BATEKE_BOUTIQUE', current);
-        localStorage.setItem('BATEKE_BOUTIQUE', current);
-        let sel = document.getElementById('shopSel'); if(sel) sel.value = current;
-      }
-      return;
+  sessionStorage.setItem('BATEKE_BOUTIQUE', shop);
+  localStorage.setItem('BATEKE_BOUTIQUE', shop);
+  let ok = true;
+  try{ if(window.checkAboCurrentBoutique){ ok = await window.checkAboCurrentBoutique(); } }catch(e){ ok = true; }
+  if(!ok){
+    if(current){
+      sessionStorage.setItem('BATEKE_BOUTIQUE', current);
+      localStorage.setItem('BATEKE_BOUTIQUE', current);
+      let sel = document.getElementById('shopSel'); if(sel) sel.value = current;
     }
+    return;
   }
   if(CACHE_PAUSE[shop]){ if(!confirm(`⏸️ ${shop} est en PAUSE (bloquée par toi).\nTu veux quand même l'ouvrir pour gérer?`)) return; }
   if(window.STATE && window.STATE.setShop) window.STATE.setShop(shop);
@@ -164,34 +161,14 @@ export async function selectShop(shop){
     if(typeof window.refreshIA === 'function') window.refreshIA();
     else if(typeof window.IA_reload === 'function') window.IA_reload();
     else if(typeof window.renderIA === 'function') window.renderIA();
-    else {
-      window.dispatchEvent(new CustomEvent('menkao-shop-changed', {detail:{shop:shop}}));
-    }
-  }catch(e){ console.log('IA reload shop', e); }
+    else { window.dispatchEvent(new CustomEvent('menkao-shop-changed', {detail:{shop:shop}})); }
+  }catch(e){}
 }
 export async function switchShop(){
   let sel = document.getElementById('shopSel');
   if(!sel) return;
   let nouvelleBoutique = sel.value;
-  let ancienneBoutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || nouvelleBoutique;
-  if(nouvelleBoutique === ancienneBoutique){
-    selectShop(nouvelleBoutique);
-    return;
-  }
-  sessionStorage.setItem('BATEKE_BOUTIQUE', nouvelleBoutique);
-  localStorage.setItem('BATEKE_BOUTIQUE', nouvelleBoutique);
-  let ok = true;
-  try{
-    if(window.checkAboCurrentBoutique){
-      ok = await window.checkAboCurrentBoutique();
-    }
-  }catch(e){ ok = true; }
-  if(!ok){
-    sel.value = ancienneBoutique;
-    sessionStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
-    localStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
-    return;
-  }
+  // V10.11 : plus de early-return si même boutique, on passe toujours par selectShop qui contrôle
   selectShop(nouvelleBoutique);
 }
 export function createShop(){ let n=document.getElementById('newShop').value.trim(); if(!n) return; let sid=n.replace(/[^a-zA-Z0-9_-]/g,'')||n; if(window.ALL_DATA && window.ALL_DATA[sid]){ alert('Existe déjà'); return; } firebase.database().ref('shops/'+sid+'/config').set({nom:n,id:sid,created:new Date().toISOString(),owner:localStorage.getItem('BATEKE_PIN')||''}).then(()=> firebase.database().ref('shops/'+sid+'/abonnements').set({expire:0, statut:'bloqué'})).then(()=>{ alert('✅ Créée: '+n+' (à payer)'); location.reload(); }); }
