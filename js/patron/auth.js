@@ -1,5 +1,6 @@
-// js/patron/auth.js - V8.4 SAFE SAAS - Basé sur V8.2 STABLE
-// CORRIGÉ V8.4 : Anti brute-force PAR PIN, pas global. Un patron qui se trompe ne bloque pas les autres patrons.
+// js/patron/auth.js - V8.5 SAFE SAAS - Basé sur V8.4 STABLE
+// CORRIGÉ V8.5 : Patron déjà connecté = contrôlé aussi. Avant, seul loginPat() contrôlait,
+// mais après location.reload() le patron était auto-connecté via patron_session et bypassait le contrôle.
 // + Support = Autorisation patron obligatoire, pas de bypass DG seul.
 // RÈGLES SAAS :
 // 1. mustChangePin = SACRÉ. DG ne connait jamais le vrai PIN.
@@ -15,7 +16,6 @@ function hashPinV10(pin){ return btoa(pin+"|BATEKE_SALT_V10"); }
 // Si on bloque global, 1 patron qui se trompe bloque les 99 autres. C'est ce qu'on corrige.
 // On stocke le HASH du PIN essayé, jamais le PIN en clair.
 function getTentativeKeyPatron(pin){
-  // On hash le PIN essayé pour faire la clé. 1111 bloqué != 2222 bloqué.
   let h = hashPinV10(pin).replace(/[^a-zA-Z0-9]/g,'').slice(0,12);
   return 'bateke_tentative_patron_' + h;
 }
@@ -28,7 +28,7 @@ function recordEchecPatron(pin, msgEl){
   let t = getTentativesPatron(pin);
   t.count = (t.count || 0) + 1;
   if(t.count >= 5){
-    t.until = Date.now() + 15*60*1000; // 15 min pour CE PIN là seulement
+    t.until = Date.now() + 15*60*1000;
     t.count = 0;
     saveTentativesPatron(pin, t);
     if(msgEl){ msgEl.style.color='red'; msgEl.innerText='🚫 Trop de tentatives pour ce PIN. Bloqué 15 min. Les autres PIN fonctionnent.'; }
@@ -38,7 +38,6 @@ function recordEchecPatron(pin, msgEl){
   if(msgEl){ msgEl.style.color='red'; msgEl.innerText='PIN incorrect. Tentative ' + t.count + '/5 pour ce PIN'; }
   return false;
 }
-// Ralentissement global doux, sans bloquer : si un attaquant essaie 50 PIN différents, on le ralentit, on ne bloque pas les vrais patrons
 function getDelaiGlobal(){
   let total = parseInt(localStorage.getItem('bateke_total_echec_patron') || '0');
   if(total >= 20) return 8000;
@@ -65,6 +64,15 @@ async function checkAboBoutique(boutique, patronData, patronId){
 
 function goAbonnement(boutique, pid, expireVal, joursRetard, msgEl){
   let url = `/bateke/abonnement/?boutique=${encodeURIComponent(boutique)}&patron=${encodeURIComponent(pid)}&expire=${expireVal||0}`;
+  // V8.5 : on ne laisse PAS voir le tableau de bord pendant la redirection
+  // Avant, on attendait 3.5s avec le tableau visible derrière. Maintenant on masque tout de suite.
+  try{
+    let loginDiv = document.getElementById('loginPat');
+    // Si le patron est déjà dedans (pas sur l'écran login), on masque tout le body
+    if(loginDiv && loginDiv.style.display === 'none'){
+      document.body.innerHTML = '<div style="font-family:Inter,sans-serif;text-align:center;padding:50px 20px"><h2 style="color:#ef4444">🚫 ' + boutique + ' BLOQUÉ</h2><p>Abonnement expiré depuis ' + (joursRetard||0) + 'j</p><p>Redirection vers le paiement...</p><a href="' + url + '" style="display:inline-block;margin-top:16px;background:#22c55e;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-weight:900">💳 PAYER 15.000 FC - RÉACTIVER</a></div>';
+    }
+  }catch(e){}
   if(msgEl){
     msgEl.style.color='red';
     let title = !expireVal || expireVal===0 ? `🚫 ${boutique} JAMAIS PAYÉ` : `🚫 ${boutique} BLOQUÉ depuis ${joursRetard||0}j`;
@@ -104,31 +112,20 @@ export async function loginPat(){
   let supportPidParam = urlParams.get('pid');
   let hasSupportUrl = !!supportShopParam;
 
-  // === SUPPORT V8.4 - AUTORISATION PATRON OBLIGATOIRE ===
-  // DG ne peut plus entrer seul avec ?support=. Il faut que le patron tape SON PIN pour autoriser.
-  // Sinon n'importe qui avec le lien pourrait entrer dans n'importe quelle boutique.
   if(hasSupportUrl){
     let supportShopName = supportShopParam || sessionStorage.getItem('DG_SUPPORT_SHOP') || 'Intendance';
     let supportPid = supportPidParam || sessionStorage.getItem('DG_SUPPORT_PID') || '7832';
-    // Si DG est déjà autorisé (token 30 min), on continue comme avant
     let authUntil = parseInt(sessionStorage.getItem('DG_SUPPORT_AUTH_UNTIL') || '0');
     let alreadyAuth = sessionStorage.getItem('DG_SUPPORT_MODE')==='1' && authUntil && Date.now() < authUntil;
     if(!alreadyAuth){
-      // On demande au PATRON d'autoriser. Il tape SON PIN, pas celui de DG.
       if(msgEl){
         msgEl.style.color='#f59e0b';
         msgEl.innerHTML = `🛠️ <b>Demande d'assistance DG</b> pour <b>${supportShopName}</b><br><small>Patron, entre TON PIN pour autoriser DG à aider pendant 30 min.<br>DG ne verra jamais ton PIN.</small><br><small style="color:#888">Si tu n'as pas demandé d'aide, ignore ce lien.</small>`;
       }
-      // On ne lance pas le support tout seul. On laisse le patron taper son PIN dans le champ normal.
-      // Quand il tapera son PIN et que ce sera le bon, loginPat() sera rappelé et on verra hasSupportUrl + PIN correct = autorisation.
-      // Pour éviter de boucler, on stocke la demande et on sort. Le patron tape son PIN.
       sessionStorage.setItem('DG_SUPPORT_PENDING_SHOP', supportShopName);
       sessionStorage.setItem('DG_SUPPORT_PENDING_PID', supportPid);
-      // On ne return pas ici pour laisser le patron taper son PIN en dessous.
-      // On marque qu'on est en attente d'autorisation.
       window._DG_SUPPORT_PENDING = true;
     } else {
-      // Déjà autorisé, on continue le flux support comme en V8.2
       window._DG_SUPPORT_PENDING = false;
       let tries=0;
       let waitFirebase = setInterval(async ()=>{
@@ -203,14 +200,12 @@ export async function loginPat(){
   let pin = pinEl?.value?.trim();
   if(!pin){ if(msgEl && !window._DG_SUPPORT_PENDING){ msgEl.style.color='red'; msgEl.innerText='PIN requis'; } return; }
 
-  // === ANTI BRUTE-FORCE V8.4 - PAR PIN, PAS GLOBAL ===
   let tentPatron = getTentativesPatron(pin);
   if(tentPatron.until && Date.now() < tentPatron.until){
     let reste = Math.ceil((tentPatron.until - Date.now())/60000);
     if(msgEl){ msgEl.style.color='red'; msgEl.innerText='⏳ Trop de tentatives pour ce PIN. Réessaie dans '+reste+' min. Les autres PIN fonctionnent.'; }
     return;
   }
-  // Ralentissement doux si beaucoup d'échecs différents sur cet appareil
   let delai = getDelaiGlobal();
   if(delai > 0){
     if(msgEl){ msgEl.style.color='#f59e0b'; msgEl.innerText='⏳ Vérification...'; }
@@ -241,20 +236,17 @@ export async function loginPat(){
     }
   }
   
-  // CORRIGÉ : "PIN incorrect", pas "PIN introuvable"
   if(!patronData){ recordEchecPatron(pin, msgEl); incTotalEchec(); sessionStorage.clear(); localStorage.removeItem('BATEKE_PIN'); if(pinEl) pinEl.value=''; return; }
 
-  // Le PIN était bon, on efface les échecs pour CE PIN
   resetTentativesPatron(pin);
   resetTotalEchec();
 
-  // === SI C'ÉTAIT UNE DEMANDE SUPPORT, LE PATRON VIENT D'AUTORISER DG ===
   if(window._DG_SUPPORT_PENDING || sessionStorage.getItem('DG_SUPPORT_PENDING_SHOP')){
     let shopDemande = sessionStorage.getItem('DG_SUPPORT_PENDING_SHOP') || supportShopParam;
     sessionStorage.setItem('DG_SUPPORT_MODE','1');
     sessionStorage.setItem('DG_SUPPORT_SHOP', shopDemande);
     sessionStorage.setItem('DG_SUPPORT_PID', patronIdFound);
-    sessionStorage.setItem('DG_SUPPORT_AUTH_UNTIL', String(Date.now() + 30*60*1000)); // 30 min seulement
+    sessionStorage.setItem('DG_SUPPORT_AUTH_UNTIL', String(Date.now() + 30*60*1000));
     sessionStorage.setItem('BATEKE_PIN', patronIdFound);
     sessionStorage.setItem('BATEKE_ROLE','patron');
     sessionStorage.setItem('BATEKE_BOUTIQUE', shopDemande);
@@ -267,7 +259,6 @@ export async function loginPat(){
     sessionStorage.removeItem('DG_SUPPORT_PENDING_PID');
     window._DG_SUPPORT_PENDING = false;
     if(msgEl){ msgEl.style.color='#22c55e'; msgEl.innerText='✅ Autorisation accordée. DG peut aider pendant 30 min.'; }
-    // On relance pour entrer en mode support
     setTimeout(()=>{ location.reload(); }, 800);
     return;
   }
@@ -321,7 +312,6 @@ export async function loginPat(){
   location.reload();
 }
 
-// Changement PIN forcé - SANS ouvrir le dashboard avant
 window.changePinForce = async function(){
   let pid = sessionStorage.getItem('BATEKE_PIN_PENDING');
   let boutique = sessionStorage.getItem('BATEKE_BOUTIQUE_PENDING');
@@ -341,7 +331,7 @@ window.changePinForce = async function(){
     sessionStorage.removeItem('BATEKE_MUST_CHANGE_PIN');
     sessionStorage.removeItem('BATEKE_PIN_PENDING');
     sessionStorage.removeItem('BATEKE_BOUTIQUE_PENDING');
-    alert('✅ PIN changé. Retapе ton NOUVEAU PIN pour entrer.');
+    alert('✅ PIN changé. Retape ton NOUVEAU PIN pour entrer.');
     let pinEl = document.getElementById('pinPat'); if(pinEl){ pinEl.value=''; pinEl.focus(); }
     let msgEl = document.getElementById('msgPat'); if(msgEl){ msgEl.style.color='#22c55e'; msgEl.innerText='✅ PIN changé. Retape ton nouveau PIN.'; }
   }catch(e){ alert('❌ Erreur changement PIN: '+e.message); }
@@ -383,6 +373,42 @@ window.exitSupport = function(){
   location.href='https://aiseodon-ai.github.io/bateke/superadmin/';
 };
 
+// === V8.5 - AUTO-CONTRÔLE PATRON DÉJÀ CONNECTÉ ===
+// C'est le fix du bug. Avant, ce bloc n'existait pas.
+// Cas : patron connecté hier, abonnement expire la nuit, il recharge ce matin.
+// Il est auto-connecté via patron_session, il ne passe JAMAIS par loginPat().
+// Donc on contrôle ici, dès que Firebase est prêt, avant que le tableau ne s'affiche.
+let _aboAutoCheckDone = false;
+function _autoCheckAboPatron(){
+  if(_aboAutoCheckDone) return;
+  // Ne pas contrôler si on est sur l'écran login (pas encore connecté)
+  // On contrôle seulement si une session patron existe déjà
+  let hasSession = false;
+  try{ hasSession = !!(sessionStorage.getItem('BATEKE_PIN') || localStorage.getItem('patron_session') || localStorage.getItem('BATEKE_LAST_PIN')); }catch(e){}
+  if(!hasSession) return;
+  // Ne pas contrôler en mode support DG, ne pas contrôler si on est déjà sur la page abonnement
+  if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
+  if(location.pathname.includes('/abonnement')) return;
+  if(window.BATEKE_ABO_BYPASS) return;
+  // Attendre Firebase
+  if(!window.db){ setTimeout(_autoCheckAboPatron, 500); return; }
+  _aboAutoCheckDone = true;
+  // On laisse 800ms au loginPat() normal si l'utilisateur est en train de taper son PIN,
+  // mais si après 800ms on est toujours avec une session et que le login est caché, c'est qu'on est auto-connecté.
+  setTimeout(async ()=>{
+    try{
+      let loginDiv = document.getElementById('loginPat');
+      let isLoginVisible = loginDiv && loginDiv.style.display !== 'none' && getComputedStyle(loginDiv).display !== 'none';
+      // Si l'écran login est visible, l'utilisateur n'est pas encore entré, on ne force rien, loginPat() fera le contrôle.
+      if(isLoginVisible) { _aboAutoCheckDone = false; return; }
+      await checkAboCurrentBoutique();
+    }catch(e){}
+  }, 800);
+}
+if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', _autoCheckAboPatron); } else { _autoCheckAboPatron(); }
+// Re-contrôle toutes les 5 min : abonnement qui expire pendant que l'onglet est ouvert
+setInterval(()=>{ try{ if(sessionStorage.getItem('DG_SUPPORT_MODE')!=='1' && !location.pathname.includes('/abonnement')) checkAboCurrentBoutique(); }catch(e){} }, 5*60*1000);
+
 window.loginPat = loginPat;
 window.logoutPat = logoutPat;
-console.log("✅ auth.js V8.4 SAFE SAAS PER-PIN + SUPPORT AUTORISÉ PAR PATRON");
+console.log("✅ auth.js V8.5 SAFE SAAS PER-PIN + SUPPORT AUTORISÉ PAR PATRON + AUTO-CONTRÔLE ABO PATRON CONNECTÉ");
