@@ -175,10 +175,12 @@ export async function switchShop(){
   let nouvelleBoutique = sel.value;
   let ancienneBoutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || nouvelleBoutique;
 
-  // Si c'est la même boutique, on passe quand même par selectShop, pour que le badge se recalcule tout de suite.
-  // Avant, on appelait selectShop sans recalcul, donc le badge restait sur l'ancienne valeur.
+  // Si c'est la même boutique, on ne re-contrôle pas
   if(nouvelleBoutique === ancienneBoutique){
-    await selectShop(nouvelleBoutique);
+    // Badge du haut : on le recalcule tout de suite pour CETTE boutique, pas après 30s.
+    // checkAbonnement() est défini dans le HTML, il met à jour #badgeAbo.
+    try{ if(window.checkAbonnement) window.checkAbonnement(nouvelleBoutique); }catch(e){}
+    selectShop(nouvelleBoutique);
     return;
   }
 
@@ -203,8 +205,9 @@ export async function switchShop(){
     return;
   }
 
-  // Payée : on ouvre vraiment la boutique, avec badge recalculé tout de suite
-  await selectShop(nouvelleBoutique);
+  // Payée : on ouvre vraiment la boutique, avec le badge recalculé tout de suite pour LA nouvelle boutique
+  try{ if(window.checkAbonnement) window.checkAbonnement(nouvelleBoutique); }catch(e){}
+  selectShop(nouvelleBoutique);
 }
 export function createShop(){ let n=document.getElementById('newShop').value.trim(); if(!n) return; let sid=n.replace(/[^a-zA-Z0-9_-]/g,'')||n; if(window.ALL_DATA && window.ALL_DATA[sid]){ alert('Existe déjà'); return; } firebase.database().ref('shops/'+sid+'/config').set({nom:n,id:sid,created:new Date().toISOString(),owner:localStorage.getItem('BATEKE_PIN')||''}).then(()=> firebase.database().ref('shops/'+sid+'/abonnements').set({expire:0, statut:'bloqué'})).then(()=>{ alert('✅ Créée: '+n+' (à payer)'); location.reload(); }); }
 export function payerBoutique(shop){ let tx=prompt(`Payer pour ${shop} - TX ID:`); if(!tx) return; let phone=prompt('Numéro payeur:'); firebase.database().ref('paiements_abonnements').push({boutique:shop, transactionId:tx.trim(), phonePayer:phone||'', patronId:localStorage.getItem('BATEKE_PIN')||'', montant:10000, reseau:'à vérifier', statut:'en_attente', date:Date.now()}).then(()=> alert(`✅ Demande envoyée pour ${shop}.`)); }
