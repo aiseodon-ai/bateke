@@ -1,22 +1,21 @@
-// js/patron/auth.js - V8.11 SAAS ISOLÉ - Basé sur ta V8.5 collée
-// CORRIGÉ V8.11 :
-// 1. checkAboCurrentBoutique(pin, boutique) exige les 2 en paramètres, ne devine plus dans le storage.
-// 2. Si boutique n'appartient pas à ce PIN, on ne bloque JAMAIS (retourne NON_PROPRIÉTAIRE).
-// 3. loginPat ne choisit que dans les boutiques DU patron qui vient de taper son PIN.
-// 4. Auto-contrôle : seulement si sessionStorage PIN + sessionStorage BOUTIQUE existent ensemble (même session, même patron). Jamais localStorage seul.
-// 5. goAbonnement masque toujours le body + bouton "Choisir une autre de MES boutiques".
-// 6. logoutPat efface BATEKE_BOUTIQUE + patron_session pour ne pas contaminer le patron suivant.
+// js/patron/auth.js - V8.4 SAFE SAAS - Basé sur V8.2 STABLE
+// CORRIGÉ V8.4 : Anti brute-force PAR PIN, pas global. Un patron qui se trompe ne bloque pas les autres patrons.
+// + Support = Autorisation patron obligatoire, pas de bypass DG seul.
 // RÈGLES SAAS :
 // 1. mustChangePin = SACRÉ. DG ne connait jamais le vrai PIN.
-// 2. Abonnement = PAR BOUTIQUE, ET PAR PATRON PROPRIÉTAIRE.
-// 3. Badge et verrou regardent LA MÊME boutique DU MÊME patron.
+// 2. Abonnement = PAR BOUTIQUE.
+// 3. Badge et verrou regardent LA MÊME boutique.
 import { STATE } from '../core/state.js';
 import { setPresenceOnline, setPresenceOffline } from '../core/presence.js';
 
 function hashPinV10(pin){ return btoa(pin+"|BATEKE_SALT_V10"); }
 
 // === ANTI BRUTE-FORCE SAAS V8.4 - PAR PIN ESSAYÉ, PAS GLOBAL ===
+// Pourquoi par PIN ? Parce que c'est un SaaS. 1 interface = 100 patrons.
+// Si on bloque global, 1 patron qui se trompe bloque les 99 autres. C'est ce qu'on corrige.
+// On stocke le HASH du PIN essayé, jamais le PIN en clair.
 function getTentativeKeyPatron(pin){
+  // On hash le PIN essayé pour faire la clé. 1111 bloqué != 2222 bloqué.
   let h = hashPinV10(pin).replace(/[^a-zA-Z0-9]/g,'').slice(0,12);
   return 'bateke_tentative_patron_' + h;
 }
@@ -29,7 +28,7 @@ function recordEchecPatron(pin, msgEl){
   let t = getTentativesPatron(pin);
   t.count = (t.count || 0) + 1;
   if(t.count >= 5){
-    t.until = Date.now() + 15*60*1000;
+    t.until = Date.now() + 15*60*1000; // 15 min pour CE PIN là seulement
     t.count = 0;
     saveTentativesPatron(pin, t);
     if(msgEl){ msgEl.style.color='red'; msgEl.innerText='🚫 Trop de tentatives pour ce PIN. Bloqué 15 min. Les autres PIN fonctionnent.'; }
@@ -39,6 +38,7 @@ function recordEchecPatron(pin, msgEl){
   if(msgEl){ msgEl.style.color='red'; msgEl.innerText='PIN incorrect. Tentative ' + t.count + '/5 pour ce PIN'; }
   return false;
 }
+// Ralentissement global doux, sans bloquer : si un attaquant essaie 50 PIN différents, on le ralentit, on ne bloque pas les vrais patrons
 function getDelaiGlobal(){
   let total = parseInt(localStorage.getItem('bateke_total_echec_patron') || '0');
   if(total >= 20) return 8000;
@@ -49,25 +49,10 @@ function getDelaiGlobal(){
 function incTotalEchec(){ let v = parseInt(localStorage.getItem('bateke_total_echec_patron') || '0') + 1; localStorage.setItem('bateke_total_echec_patron', String(v)); setTimeout(()=>{ let c = parseInt(localStorage.getItem('bateke_total_echec_patron') || '0'); if(c>0) localStorage.setItem('bateke_total_echec_patron', String(c-1)); }, 10*60*1000); }
 function resetTotalEchec(){ localStorage.removeItem('bateke_total_echec_patron'); }
 
-// --- VERROU PAR BOUTIQUE ET PAR PATRON PROPRIÉTAIRE ---
-// Retourne { owned: bool, expire: number }
-// Si owned === false, l'appelant ne doit JAMAIS bloquer. C'est le fix SAAS.
+// --- VERROU PAR BOUTIQUE ---
 async function checkAboBoutique(boutique, patronData, patronId){
-  let owned = false;
-  if(patronData.boutiques && patronData.boutiques[boutique]) owned = true;
-  else if(patronData.boutique && patronData.boutique === boutique) owned = true;
-  if(!owned){
-    console.log("🔍 ABO CHECK SAAS", boutique, "n'appartient PAS à", patronId, "-> PAS DE BLOCAGE");
-    return { owned: false, expire: 0 };
-  }
   let expirePatron = 0;
-  try{
-    if(patronData.boutiques && patronData.boutiques[boutique] && patronData.boutiques[boutique].expire){
-      expirePatron = patronData.boutiques[boutique].expire;
-    } else if(patronData.boutique === boutique && patronData.abonnement_fin){
-      expirePatron = patronData.abonnement_fin;
-    }
-  }catch(e){}
+  try{ expirePatron = patronData.boutiques?.[boutique]?.expire || patronData.abonnement_fin || 0; }catch(e){}
   let expireShop = 0;
   try{
     let snapShop = await window.db.ref('shops/'+boutique+'/abonnements/expire').once('value');
@@ -75,42 +60,30 @@ async function checkAboBoutique(boutique, patronData, patronId){
     if(typeof expireShop === 'string') expireShop = parseInt(expireShop,10) || new Date(expireShop).getTime() || 0;
   }catch(e){}
   let expireFinal = Math.max(expirePatron, expireShop);
-  console.log("🔍 ABO CHECK", boutique, "propriétaire:", patronId, "patronBoutique:", expirePatron, "shop:", expireShop, "final:", expireFinal, new Date(expireFinal).toLocaleDateString());
-  return { owned: true, expire: expireFinal };
+  return expireFinal;
 }
 
 function goAbonnement(boutique, pid, expireVal, joursRetard, msgEl){
-  if(window.BATEKE_BLOCKED) return;
-  window.BATEKE_BLOCKED = true;
   let url = `/bateke/abonnement/?boutique=${encodeURIComponent(boutique)}&patron=${encodeURIComponent(pid)}&expire=${expireVal||0}`;
-  // V8.11 : on masque TOUJOURS le body, même si le login est encore ouvert. Avant, si login visible, le tableau restait visible.
-  try{ if(window.db) window.db.ref().off(); }catch(e){}
-  document.body.innerHTML = '<div style="font-family:Inter,sans-serif;text-align:center;padding:50px 20px"><h2 style="color:#ef4444">🚫 ' + boutique + ' BLOQUÉ</h2><p>Abonnement expiré depuis ' + (joursRetard||0) + 'j</p><p>Expire : ' + (expireVal ? new Date(expireVal).toLocaleDateString() : 'JAMAIS PAYÉ') + '</p><p style="color:#666;font-size:13px">Seule cette boutique est bloquée. Tes autres boutiques à jour restent accessibles.</p><a href="' + url + '" style="display:inline-block;margin-top:16px;background:#22c55e;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-weight:900">💳 PAYER 15.000 FC - RÉACTIVER ' + boutique + '</a><br><button onclick="window.BATEKE_BLOCKED=false; sessionStorage.removeItem(\'BATEKE_BOUTIQUE\'); localStorage.removeItem(\'BATEKE_BOUTIQUE\'); location.reload();" style="margin-top:14px;background:#111;color:#fff;padding:12px 20px;border-radius:12px;border:0;font-weight:900;cursor:pointer">↩️ Choisir une autre de MES boutiques</button></div>';
   if(msgEl){
     msgEl.style.color='red';
     let title = !expireVal || expireVal===0 ? `🚫 ${boutique} JAMAIS PAYÉ` : `🚫 ${boutique} BLOQUÉ depuis ${joursRetard||0}j`;
     msgEl.innerHTML = `${title}<br><small>Expire: ${expireVal?new Date(expireVal).toLocaleDateString():'JAMAIS'}</small><br><a href="${url}" style="display:block;margin-top:10px;background:#22c55e;color:#fff;padding:14px;border-radius:12px;text-align:center;text-decoration:none;font-weight:900;font-size:14px">💳 PAYER 15.000 FC - RÉACTIVER MAINTENANT</a><br><small style="color:#888">Redirection auto dans 3s...</small>`;
   }
-  setTimeout(()=>{ if(window.BATEKE_BLOCKED) location.href=url; }, 3500);
+  setTimeout(()=>{ location.href=url; }, 3500);
 }
 
-// V8.11 : exige (pin, boutique) en paramètres. Si on ne les donne pas, on ne bloque pas.
-// C'est l'appelant (loginPat qui vient de vérifier le PIN, ou selectShop qui vient de choisir la boutique) qui fournit le couple.
-export async function checkAboCurrentBoutique(pinForce, boutiqueForcee){
+export async function checkAboCurrentBoutique(){
   try{
-    let pin = pinForce || sessionStorage.getItem('BATEKE_PIN');
-    let boutique = boutiqueForcee || sessionStorage.getItem('BATEKE_BOUTIQUE');
-    // Pas de couple complet = pas de blocage. On ne devine jamais avec localStorage.
+    let boutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || STATE.BOUTIQUE || STATE.CURRENT_SHOP;
+    let pin = sessionStorage.getItem('BATEKE_PIN') || localStorage.getItem('BATEKE_LAST_PIN');
     if(!boutique || !pin) return true;
     if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return true;
     if(window.BATEKE_ABO_BYPASS) return true;
-    if(window.BATEKE_BLOCKED) return false;
     let snap = await window.db.ref('patrons/'+pin).once('value');
     if(!snap.exists()) return true;
     let patronData = snap.val();
-    let res = await checkAboBoutique(boutique, patronData, pin);
-    if(!res.owned) return true; // Pas à lui = pas de blocage SAAS
-    let expireFinal = res.expire;
+    let expireFinal = await checkAboBoutique(boutique, patronData, pin);
     let now = Date.now();
     if(!expireFinal || expireFinal < now){
       let joursRetard = expireFinal ? Math.ceil((now - expireFinal)/86400000) : 0;
@@ -131,20 +104,31 @@ export async function loginPat(){
   let supportPidParam = urlParams.get('pid');
   let hasSupportUrl = !!supportShopParam;
 
+  // === SUPPORT V8.4 - AUTORISATION PATRON OBLIGATOIRE ===
+  // DG ne peut plus entrer seul avec ?support=. Il faut que le patron tape SON PIN pour autoriser.
+  // Sinon n'importe qui avec le lien pourrait entrer dans n'importe quelle boutique.
   if(hasSupportUrl){
     let supportShopName = supportShopParam || sessionStorage.getItem('DG_SUPPORT_SHOP') || 'Intendance';
     let supportPid = supportPidParam || sessionStorage.getItem('DG_SUPPORT_PID') || '7832';
+    // Si DG est déjà autorisé (token 30 min), on continue comme avant
     let authUntil = parseInt(sessionStorage.getItem('DG_SUPPORT_AUTH_UNTIL') || '0');
     let alreadyAuth = sessionStorage.getItem('DG_SUPPORT_MODE')==='1' && authUntil && Date.now() < authUntil;
     if(!alreadyAuth){
+      // On demande au PATRON d'autoriser. Il tape SON PIN, pas celui de DG.
       if(msgEl){
         msgEl.style.color='#f59e0b';
         msgEl.innerHTML = `🛠️ <b>Demande d'assistance DG</b> pour <b>${supportShopName}</b><br><small>Patron, entre TON PIN pour autoriser DG à aider pendant 30 min.<br>DG ne verra jamais ton PIN.</small><br><small style="color:#888">Si tu n'as pas demandé d'aide, ignore ce lien.</small>`;
       }
+      // On ne lance pas le support tout seul. On laisse le patron taper son PIN dans le champ normal.
+      // Quand il tapera son PIN et que ce sera le bon, loginPat() sera rappelé et on verra hasSupportUrl + PIN correct = autorisation.
+      // Pour éviter de boucler, on stocke la demande et on sort. Le patron tape son PIN.
       sessionStorage.setItem('DG_SUPPORT_PENDING_SHOP', supportShopName);
       sessionStorage.setItem('DG_SUPPORT_PENDING_PID', supportPid);
+      // On ne return pas ici pour laisser le patron taper son PIN en dessous.
+      // On marque qu'on est en attente d'autorisation.
       window._DG_SUPPORT_PENDING = true;
     } else {
+      // Déjà autorisé, on continue le flux support comme en V8.2
       window._DG_SUPPORT_PENDING = false;
       let tries=0;
       let waitFirebase = setInterval(async ()=>{
@@ -219,12 +203,14 @@ export async function loginPat(){
   let pin = pinEl?.value?.trim();
   if(!pin){ if(msgEl && !window._DG_SUPPORT_PENDING){ msgEl.style.color='red'; msgEl.innerText='PIN requis'; } return; }
 
+  // === ANTI BRUTE-FORCE V8.4 - PAR PIN, PAS GLOBAL ===
   let tentPatron = getTentativesPatron(pin);
   if(tentPatron.until && Date.now() < tentPatron.until){
     let reste = Math.ceil((tentPatron.until - Date.now())/60000);
     if(msgEl){ msgEl.style.color='red'; msgEl.innerText='⏳ Trop de tentatives pour ce PIN. Réessaie dans '+reste+' min. Les autres PIN fonctionnent.'; }
     return;
   }
+  // Ralentissement doux si beaucoup d'échecs différents sur cet appareil
   let delai = getDelaiGlobal();
   if(delai > 0){
     if(msgEl){ msgEl.style.color='#f59e0b'; msgEl.innerText='⏳ Vérification...'; }
@@ -255,17 +241,20 @@ export async function loginPat(){
     }
   }
   
+  // CORRIGÉ : "PIN incorrect", pas "PIN introuvable"
   if(!patronData){ recordEchecPatron(pin, msgEl); incTotalEchec(); sessionStorage.clear(); localStorage.removeItem('BATEKE_PIN'); if(pinEl) pinEl.value=''; return; }
 
+  // Le PIN était bon, on efface les échecs pour CE PIN
   resetTentativesPatron(pin);
   resetTotalEchec();
 
+  // === SI C'ÉTAIT UNE DEMANDE SUPPORT, LE PATRON VIENT D'AUTORISER DG ===
   if(window._DG_SUPPORT_PENDING || sessionStorage.getItem('DG_SUPPORT_PENDING_SHOP')){
     let shopDemande = sessionStorage.getItem('DG_SUPPORT_PENDING_SHOP') || supportShopParam;
     sessionStorage.setItem('DG_SUPPORT_MODE','1');
     sessionStorage.setItem('DG_SUPPORT_SHOP', shopDemande);
     sessionStorage.setItem('DG_SUPPORT_PID', patronIdFound);
-    sessionStorage.setItem('DG_SUPPORT_AUTH_UNTIL', String(Date.now() + 30*60*1000));
+    sessionStorage.setItem('DG_SUPPORT_AUTH_UNTIL', String(Date.now() + 30*60*1000)); // 30 min seulement
     sessionStorage.setItem('BATEKE_PIN', patronIdFound);
     sessionStorage.setItem('BATEKE_ROLE','patron');
     sessionStorage.setItem('BATEKE_BOUTIQUE', shopDemande);
@@ -278,6 +267,7 @@ export async function loginPat(){
     sessionStorage.removeItem('DG_SUPPORT_PENDING_PID');
     window._DG_SUPPORT_PENDING = false;
     if(msgEl){ msgEl.style.color='#22c55e'; msgEl.innerText='✅ Autorisation accordée. DG peut aider pendant 30 min.'; }
+    // On relance pour entrer en mode support
     setTimeout(()=>{ location.reload(); }, 800);
     return;
   }
@@ -288,13 +278,8 @@ export async function loginPat(){
 
   if(patronData.actif===false){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='❌ PIN bloqué - Abonnement expiré'; } return; }
   
-  // V8.11 SAAS : boutique à ouvrir = UNIQUEMENT parmi LES boutiques de CE patron.
-  // Avant, on prenait sessionStorage / localStorage qui pouvait être la boutique de l'ancien patron.
-  let mesBoutiques = Object.keys(patronData.boutiques || {});
-  if(patronData.boutique && !mesBoutiques.includes(patronData.boutique)) mesBoutiques.push(patronData.boutique);
-  if(mesBoutiques.length === 0){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='❌ Aucune boutique assignée - Contact DG'; } return; }
-  let boutiqueSouhaitee = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE');
-  let boutiqueAOuvrir = mesBoutiques.includes(boutiqueSouhaitee) ? boutiqueSouhaitee : mesBoutiques[0];
+  let boutiqueAOuvrir = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || patronData.boutique || Object.keys(patronData.boutiques||{})[0];
+  if(!boutiqueAOuvrir){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='❌ Aucune boutique assignée - Contact DG'; } return; }
 
   if(patronData.mustChangePin === true){
     sessionStorage.setItem('BATEKE_MUST_CHANGE_PIN','1');
@@ -307,9 +292,7 @@ export async function loginPat(){
     return;
   }
 
-  // V8.11 : on passe le couple exact (patronIdFound, boutiqueAOuvrir) qui appartient à ce patron
-  let resAbo = await checkAboBoutique(boutiqueAOuvrir, patronData, patronIdFound);
-  let expireFinal = resAbo.expire;
+  let expireFinal = await checkAboBoutique(boutiqueAOuvrir, patronData, patronIdFound);
   let now = Date.now();
 
   if(!expireFinal || expireFinal===0){
@@ -338,6 +321,7 @@ export async function loginPat(){
   location.reload();
 }
 
+// Changement PIN forcé - SANS ouvrir le dashboard avant
 window.changePinForce = async function(){
   let pid = sessionStorage.getItem('BATEKE_PIN_PENDING');
   let boutique = sessionStorage.getItem('BATEKE_BOUTIQUE_PENDING');
@@ -357,18 +341,16 @@ window.changePinForce = async function(){
     sessionStorage.removeItem('BATEKE_MUST_CHANGE_PIN');
     sessionStorage.removeItem('BATEKE_PIN_PENDING');
     sessionStorage.removeItem('BATEKE_BOUTIQUE_PENDING');
-    alert('✅ PIN changé. Retape ton NOUVEAU PIN pour entrer.');
+    alert('✅ PIN changé. Retapе ton NOUVEAU PIN pour entrer.');
     let pinEl = document.getElementById('pinPat'); if(pinEl){ pinEl.value=''; pinEl.focus(); }
     let msgEl = document.getElementById('msgPat'); if(msgEl){ msgEl.style.color='#22c55e'; msgEl.innerText='✅ PIN changé. Retape ton nouveau PIN.'; }
   }catch(e){ alert('❌ Erreur changement PIN: '+e.message); }
 };
 
 export function logoutPat(){
-  // V8.11 SAAS : on efface aussi la boutique et la session, sinon le patron suivant hérite de la boutique de l'ancien.
   try{ setPresenceOffline(); }catch(e){}
   sessionStorage.clear();
   localStorage.removeItem('BATEKE_PIN'); localStorage.removeItem('BATEKE_ROLE'); localStorage.removeItem('BATEKE_LAST_PIN');
-  localStorage.removeItem('BATEKE_BOUTIQUE'); localStorage.removeItem('CURRENT_SHOP'); localStorage.removeItem('patron_session');
   let pinEl = document.getElementById('pinPat'); if(pinEl) pinEl.value='';
   try{ firebase.auth().signOut().finally(()=>location.reload()); }catch(e){ location.reload(); }
 }
@@ -401,52 +383,6 @@ window.exitSupport = function(){
   location.href='https://aiseodon-ai.github.io/bateke/superadmin/';
 };
 
-// === V8.11 - AUTO-CONTRÔLE = MÊME SESSION SEULEMENT, 1 SEUL CONTRÔLE ===
-// Avant : hasSession = localStorage patron_session OU LAST_PIN, donc blocage au lancement sans PIN,
-// avec le couple PIN/boutique d'hier. Et 3 tirs + interval 5 min avec la même devinette.
-// Maintenant : on ne contrôle que si sessionStorage a LE PIN ET LA BOUTIQUE ensemble.
-// C'est la preuve que c'est la même session, le même patron, qui a déjà tapé son PIN.
-// Et on ne fait qu'UN seul contrôle en await, après Firebase prêt. Pas de tirs à l'aveugle.
-function waitForDb(){
-  return new Promise((resolve)=>{
-    let tries = 0;
-    let iv = setInterval(()=>{
-      tries++;
-      if(window.db){ clearInterval(iv); resolve(true); return; }
-      if(tries > 50){ clearInterval(iv); resolve(false); }
-    }, 200);
-  });
-}
-let _aboAutoCheckDone = false;
-async function _autoCheckAboPatron(){
-  if(_aboAutoCheckDone) return;
-  // Même session seulement : PIN + BOUTIQUE en sessionStorage. localStorage ne compte pas.
-  let pinSess = sessionStorage.getItem('BATEKE_PIN');
-  let boutiqueSess = sessionStorage.getItem('BATEKE_BOUTIQUE');
-  if(!pinSess || !boutiqueSess) return;
-  if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
-  if(location.pathname.includes('/abonnement')) return;
-  if(window.BATEKE_ABO_BYPASS) return;
-  _aboAutoCheckDone = true;
-  let okDb = await waitForDb();
-  if(!okDb) return;
-  // Un seul contrôle, avec le couple exact de cette session
-  await checkAboCurrentBoutique(pinSess, boutiqueSess);
-}
-if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', _autoCheckAboPatron); } else { _autoCheckAboPatron(); }
-// Secours : re-contrôle le MÊME couple session (PIN + boutique en sessionStorage), jamais localStorage.
-// Si l'abonnement expire pendant que l'onglet est ouvert, ça bloque. Si la session change, ça ne bloque pas l'autre patron.
-setInterval(()=>{
-  try{
-    if(window.BATEKE_BLOCKED) return;
-    if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
-    if(location.pathname.includes('/abonnement')) return;
-    let pinSess = sessionStorage.getItem('BATEKE_PIN');
-    let boutiqueSess = sessionStorage.getItem('BATEKE_BOUTIQUE');
-    if(pinSess && boutiqueSess) checkAboCurrentBoutique(pinSess, boutiqueSess);
-  }catch(e){}
-}, 5*60*1000);
-
 window.loginPat = loginPat;
 window.logoutPat = logoutPat;
-console.log("✅ auth.js V8.11 SAAS ISOLÉ - COUPLE (PIN, BOUTIQUE) VÉRIFIÉ, PAS DE DEVINETTE");
+console.log("✅ auth.js V8.4 SAFE SAAS PER-PIN + SUPPORT AUTORISÉ PAR PATRON");
