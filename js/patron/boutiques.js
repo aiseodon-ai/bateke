@@ -1,30 +1,9 @@
-// js/patron/boutiques.js - V10.11 SAAS ISOLÉ - Basé sur ta V10.10 collée
-// CORRIGÉ V10.11 :
-// 1. selectShop(pin, shop) : on contrôle AVANT d'écrire en storage, avec le couple exact (PIN session, shop choisi). Plus de check sans argument.
-// 2. renderBoutiques : n'affiche que MES boutiques (clés de CURRENT_VENDEUR.boutiques). Plus de liste globale.
-// 3. toggle / renommer / supprimer / créer : vérifient que la boutique appartient au PIN en session, sinon refus. Et ils mettent à jour patrons/<pin>/boutiques.
-// 4. renommer : gère config === null (cas Testsho2) et renomme aussi la clé dans patrons/<pin>/boutiques.
-// 5. switchShop : await selectShop, pour ne pas charger la boutique pendant le contrôle.
+// js/patron/boutiques.js - V10.9 BOUTON BLOQUER TEMPORAIRE PAR PATRON
 import { STATE } from "../core/state.js";
 
 function toTime(v){ if(!v) return 0; if(typeof v==='number') return v; if(typeof v==='string' && /^\d{12,}$/.test(v)) return parseInt(v,10); let d=new Date(v).getTime(); return isNaN(d)?0:d; }
 let CACHE_EXPIRE = {};
 let CACHE_PAUSE = {};
-
-// SAAS : MES boutiques = clés de patrons/<pin>/boutiques, via CURRENT_VENDEUR déjà vérifié par loginPat.
-// Jamais SHOPS_LIST global, sinon Patron B voit les boutiques de Patron A.
-function getMesBoutiques(){
-  let v = window.CURRENT_VENDEUR || STATE.CURRENT_VENDEUR;
-  if(v && v.boutiques && typeof v.boutiques === 'object') return Object.keys(v.boutiques);
-  if(v && v.boutique) return [v.boutique];
-  return [];
-}
-function suisProprietaire(shop){
-  let pin = sessionStorage.getItem('BATEKE_PIN');
-  if(!pin || !shop) return false;
-  return getMesBoutiques().includes(shop);
-}
-function getPinSession(){ return sessionStorage.getItem('BATEKE_PIN') || ''; }
 
 function fetchExpire(shop){
   if(CACHE_EXPIRE[shop] !== undefined) return Promise.resolve();
@@ -37,13 +16,8 @@ function fetchExpire(shop){
 
 function renderBoutiques(){
   try{
-    // V10.11 SAAS : on part de MES boutiques, pas de la liste globale.
-    // Si CURRENT_VENDEUR n'est pas encore là, on n'affiche rien plutôt que d'afficher les boutiques des autres.
-    let mesBoutiques = getMesBoutiques();
-    let shops = mesBoutiques.length > 0 ? mesBoutiques : [];
+    let shops = (window.STATE?.SHOPS_LIST || window.SHOPS_LIST || STATE.SHOPS_LIST || []);
     if(shops.length===0 && window.ALL_DATA) shops = Object.keys(window.ALL_DATA);
-    // Si on a dû retomber sur ALL_DATA parce que CURRENT_VENDEUR est vide, on ne montre que ce qui est dans mesBoutiques si on en a.
-    // Sécurité : si on ne sait pas qui est le patron, on n'affiche pas les boutons dangereux.
     let allData = window.ALL_DATA || STATE.ALL_DATA || {};
 
     let elList = document.getElementById('listShops');
@@ -101,6 +75,7 @@ function renderBoutiques(){
 
         if(isActive) { border='2px solid #0b5e2f'; bg=isPaused?'#f1f5f9':'#f0fdf4'; }
 
+        // BOUTON PRINCIPAL = BLOQUER / REOUVRIR
         let btnBlock = '';
         if(isPaused){
           btnBlock = `<button class="btn" style="width:auto;padding:6px 12px;font-size:11px;background:#22c55e;color:#fff" onclick="window.toggleBlockShop('${shop}', false)">▶️ Réouvrir boutique</button>`;
@@ -122,6 +97,7 @@ function renderBoutiques(){
         </div>`;
       }).join('');
     }
+    // ... reste identique pour elLinks
     let elLinks = document.getElementById('allLinks');
     if(elLinks && shops.length>0){
       let baseV = base + 'vendeur.html';
@@ -140,12 +116,10 @@ function renderBoutiques(){
         </div>`;
       }).join('');
     }
-  }catch(e){ console.error('V10.11', e); }
+  }catch(e){ console.error('V10.9', e); }
 }
 
 export function toggleBlockShop(shop, shouldBlock){
-  // V10.11 SAAS : on ne bloque que MES boutiques
-  if(!suisProprietaire(shop)){ alert('❌ Cette boutique ne t\'appartient pas.'); return; }
   let msg = shouldBlock ? `Bloquer ${shop}?\n\nLes vendeurs ne pourront plus accéder. Tu pourras la réouvrir quand tu veux.` : `Réouvrir ${shop}?\n\nLes vendeurs pourront de nouveau vendre.`;
   if(!confirm(msg)) return;
   firebase.database().ref('shops/'+shop+'/config/bloqueParPatron').set(shouldBlock).then(()=>{
@@ -156,26 +130,7 @@ export function toggleBlockShop(shop, shouldBlock){
   });
 }
 
-// V10.11 SAAS : on contrôle AVANT d'écrire en storage, avec le couple exact (PIN session, shop choisi)
-// Avant, on écrivait d'abord, puis on appelait checkAboCurrentBoutique() sans argument qui devinait.
-// Si le contrôle échoue, on ne touche à rien, on reste sur l'ancienne boutique, et on remet le select.
-export async function selectShop(shop){
-  if(!shop) return;
-  let pinSess = getPinSession();
-  if(!pinSess){ alert('❌ Session expirée, retape ton PIN.'); location.reload(); return; }
-  if(!suisProprietaire(shop)){ alert('❌ Cette boutique ne t\'appartient pas.'); return; }
-  let ancienneBoutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || '';
-  let ok = true;
-  try{ if(window.checkAboCurrentBoutique){ ok = await window.checkAboCurrentBoutique(pinSess, shop); } }catch(e){ ok = true; }
-  if(!ok){
-    // Bloquée : goAbonnement a déjà affiché l'écran bloqué pour CETTE boutique, avec bouton "Choisir une autre de MES boutiques".
-    // On ne restaure pas en silence, sinon on masquerait le blocage. On remet juste le select sur l'ancienne.
-    let sel = document.getElementById('shopSel'); if(sel && ancienneBoutique) sel.value = ancienneBoutique;
-    return;
-  }
-  // Contrôle OK, seulement là on écrit la nouvelle boutique
-  sessionStorage.setItem('BATEKE_BOUTIQUE', shop);
-  localStorage.setItem('BATEKE_BOUTIQUE', shop);
+export function selectShop(shop){
   if(CACHE_PAUSE[shop]){ if(!confirm(`⏸️ ${shop} est en PAUSE (bloquée par toi).\nTu veux quand même l'ouvrir pour gérer?`)) return; }
   if(window.STATE && window.STATE.setShop) window.STATE.setShop(shop);
   else if(STATE && STATE.setShop) STATE.setShop(shop);
@@ -185,56 +140,61 @@ export async function selectShop(shop){
   try{ if(window.updateLabels) window.updateLabels(); }catch(e){}
   try{ if(window.refreshAll) window.refreshAll(); }catch(e){}
   try{ renderBoutiques(); }catch(e){}
+  // CORRECTION V4.9.28 DG : Recharger IA au changement de boutique, comme les autres onglets
   try{
+    // Si tu as une fonction globale IA qui recharge tout, on l'appelle en priorité
     if(typeof window.refreshIA === 'function') window.refreshIA();
     else if(typeof window.IA_reload === 'function') window.IA_reload();
     else if(typeof window.renderIA === 'function') window.renderIA();
-    else { window.dispatchEvent(new CustomEvent('menkao-shop-changed', {detail:{shop:shop}})); }
+    else {
+      // Sinon, on prévient l'onglet IA par un événement, il se rechargera tout seul
+      window.dispatchEvent(new CustomEvent('menkao-shop-changed', {detail:{shop:shop}}));
+    }
   }catch(e){ console.log('IA reload shop', e); }
 }
 export async function switchShop(){
   let sel = document.getElementById('shopSel');
   if(!sel) return;
-  // V10.11 : await, sinon l'UI charge la boutique avant la fin du contrôle
-  await selectShop(sel.value);
+  let nouvelleBoutique = sel.value;
+  let ancienneBoutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || nouvelleBoutique;
+
+  // Si c'est la même boutique, on ne re-contrôle pas
+  if(nouvelleBoutique === ancienneBoutique){
+    selectShop(nouvelleBoutique);
+    return;
+  }
+
+  // On met la nouvelle boutique en session TEMPORAIRE pour que le verrou la contrôle, elle, pas l'ancienne
+  sessionStorage.setItem('BATEKE_BOUTIQUE', nouvelleBoutique);
+  localStorage.setItem('BATEKE_BOUTIQUE', nouvelleBoutique);
+
+  // Verrou PAR BOUTIQUE - la même que le badge
+  let ok = true;
+  try{
+    if(window.checkAboCurrentBoutique){
+      ok = await window.checkAboCurrentBoutique();
+    }
+  }catch(e){ ok = true; }
+
+  if(!ok){
+    // Bloquée : on remet l'ancienne boutique dans le menu, on ne charge pas la nouvelle
+    // goAbonnement a déjà été lancé par checkAboCurrentBoutique
+    sel.value = ancienneBoutique;
+    sessionStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
+    localStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
+    return;
+  }
+
+  // Payée : on ouvre vraiment la boutique
+  selectShop(nouvelleBoutique);
 }
-export function createShop(){
-  let n=document.getElementById('newShop').value.trim(); if(!n) return;
-  let pinSess = getPinSession(); if(!pinSess){ alert('❌ Session expirée, retape ton PIN.'); return; }
-  let sid=n.replace(/[^a-zA-Z0-9_-]/g,'')||n;
-  if(window.ALL_DATA && window.ALL_DATA[sid]){ alert('Existe déjà'); return; }
-  if(getMesBoutiques().includes(sid)){ alert('Tu as déjà cette boutique'); return; }
-  firebase.database().ref('shops/'+sid+'/config').set({nom:n,id:sid,created:new Date().toISOString(),owner:pinSess}).then(()=> firebase.database().ref('shops/'+sid+'/abonnements').set({expire:0, statut:'bloqué'})).then(()=> firebase.database().ref('patrons/'+pinSess+'/boutiques/'+sid).set({expire:0, expireISO:null, statut:'bloqué', creeLe:Date.now()})).then(()=>{ alert('✅ Créée: '+n+' (à payer)'); location.reload(); });
-}
-export function payerBoutique(shop){
-  if(!suisProprietaire(shop)){ alert('❌ Cette boutique ne t\'appartient pas.'); return; }
-  let tx=prompt(`Payer pour ${shop} - TX ID:`); if(!tx) return; let phone=prompt('Numéro payeur:');
-  firebase.database().ref('paiements_abonnements').push({boutique:shop, transactionId:tx.trim(), phonePayer:phone||'', patronId:getPinSession(), montant:15000, reseau:'à vérifier', statut:'en_attente', date:Date.now()}).then(()=> alert(`✅ Demande envoyée pour ${shop}.`));
-}
-export function renommerBoutique(oldShop){
-  if(!suisProprietaire(oldShop)){ alert('❌ Cette boutique ne t\'appartient pas.'); return; }
-  if(!oldShop) return; let newShop=prompt('Renommer "'+oldShop+'" en:', oldShop); if(!newShop||newShop.trim()===''||newShop===oldShop) return; newShop=newShop.trim(); if(!confirm('Confirmer "'+oldShop+'" → "'+newShop+'" ?')) return;
-  let pinSess = getPinSession();
-  firebase.database().ref('shops/'+oldShop).once('value').then(snap=>{
-    let data=snap.val(); if(!data){ alert('Vide'); return; }
-    // V10.11 : config peut être null (cas Testsho2). On le recrée au lieu de crasher.
-    data.config = data.config || {};
-    data.config.nom=newShop; data.config.id=newShop;
-    return firebase.database().ref('shops/'+newShop).set(data).then(()=> firebase.database().ref('shops/'+oldShop).remove()).then(()=> firebase.database().ref('patrons/'+pinSess+'/boutiques/'+oldShop).once('value')).then((snapB)=>{
-      let boutData = snapB.val() || {expire:0, statut:'bloqué'};
-      return firebase.database().ref('patrons/'+pinSess+'/boutiques/'+newShop).set(boutData).then(()=> firebase.database().ref('patrons/'+pinSess+'/boutiques/'+oldShop).remove());
-    }).then(()=>{ selectShop(newShop); alert('✅ Renommé'); location.reload(); });
-  });
-}
-export function supprimerBoutique(shop){
-  if(!suisProprietaire(shop)){ alert('❌ Cette boutique ne t\'appartient pas.'); return; }
-  if(!shop) return; let list = getMesBoutiques(); if(list.length<=1){ alert('Dernière boutique'); return; } let c=prompt('Tape OUI pour supprimer "'+shop+'":'); if(!c||c.toLowerCase()!=='oui') return;
-  let pinSess = getPinSession();
-  firebase.database().ref('shops/'+shop).remove().then(()=> firebase.database().ref('patrons/'+pinSess+'/boutiques/'+shop).remove()).then(()=>{ alert('✅ Supprimée'); location.reload(); });
-}
+export function createShop(){ let n=document.getElementById('newShop').value.trim(); if(!n) return; let sid=n.replace(/[^a-zA-Z0-9_-]/g,'')||n; if(window.ALL_DATA && window.ALL_DATA[sid]){ alert('Existe déjà'); return; } firebase.database().ref('shops/'+sid+'/config').set({nom:n,id:sid,created:new Date().toISOString(),owner:localStorage.getItem('BATEKE_PIN')||''}).then(()=> firebase.database().ref('shops/'+sid+'/abonnements').set({expire:0, statut:'bloqué'})).then(()=>{ alert('✅ Créée: '+n+' (à payer)'); location.reload(); }); }
+export function payerBoutique(shop){ let tx=prompt(`Payer pour ${shop} - TX ID:`); if(!tx) return; let phone=prompt('Numéro payeur:'); firebase.database().ref('paiements_abonnements').push({boutique:shop, transactionId:tx.trim(), phonePayer:phone||'', patronId:localStorage.getItem('BATEKE_PIN')||'', montant:10000, reseau:'à vérifier', statut:'en_attente', date:Date.now()}).then(()=> alert(`✅ Demande envoyée pour ${shop}.`)); }
+export function renommerBoutique(oldShop){ if(!oldShop) return; let newShop=prompt('Renommer "'+oldShop+'" en:', oldShop); if(!newShop||newShop.trim()===''||newShop===oldShop) return; newShop=newShop.trim(); if(!confirm('Confirmer "'+oldShop+'" → "'+newShop+'" ?')) return; firebase.database().ref('shops/'+oldShop).once('value').then(snap=>{ let data=snap.val(); if(!data){ alert('Vide'); return; } data.config.nom=newShop; data.config.id=newShop; return firebase.database().ref('shops/'+newShop).set(data).then(()=> firebase.database().ref('shops/'+oldShop).remove()).then(()=>{ selectShop(newShop); alert('✅ Renommé'); location.reload(); }); }); }
+export function supprimerBoutique(shop){ if(!shop) return; let list = window.SHOPS_LIST || STATE.SHOPS_LIST || []; if(list.length<=1){ alert('Dernière boutique'); return; } let c=prompt('Tape OUI pour supprimer "'+shop+'":'); if(!c||c.toLowerCase()!=='oui') return; firebase.database().ref('shops/'+shop).remove().then(()=>{ alert('✅ Supprimée'); location.reload(); }); }
 export function copyInput(id){ let el=document.getElementById(id); if(!el) return; el.select(); document.execCommand('copy'); alert('✅ Copié'); }
 export function shareWhatsApp(shop){ let origin=location.origin; if(origin.indexOf('file')===0) origin='https://aiseodon-ai.github.io/bateke'; let base=origin+location.pathname.replace(/\/patron\/.*|\/index\.html.*/,'')+'/'; base=base.replace(/patron\/$/,''); let lien=base+'vendeur.html?shop='+encodeURIComponent(shop); window.open('https://wa.me/?text='+encodeURIComponent('🏪 '+shop+'\n🔗 '+lien),'_blank'); }
 export function openQR(shop){ let div=document.getElementById('qr_'+shop); if(!div) return; if(div.style.display!=='none'){ div.style.display='none'; return; } let origin=location.origin; if(origin.indexOf('file')===0) origin='https://aiseodon-ai.github.io/bateke'; let base=origin+location.pathname.replace(/\/patron\/.*|\/index\.html.*/,'')+'/'; base=base.replace(/patron\/$/,''); let lien=base+'vendeur.html?shop='+encodeURIComponent(shop); div.innerHTML='<img src="https://api.qrserver.com/v1/create-qr-code/?size=200x200&data='+encodeURIComponent(lien)+'" style="border:8px solid #fff;border-radius:12px"><br><small>'+lien+'</small>'; div.style.display='block'; }
 
 window.selectShop = selectShop; window.switchShop = switchShop; window.renderBoutiques = renderBoutiques; window.toggleBlockShop = toggleBlockShop; window.createShop = createShop; window.payerBoutique = payerBoutique; window.renommerBoutique = renommerBoutique; window.supprimerBoutique = supprimerBoutique; window.copyInput = copyInput; window.shareWhatsApp = shareWhatsApp; window.openQR = openQR;
-console.log('✅ V10.11 SAAS ISOLÉ - MES BOUTIQUES SEULEMENT, CONTRÔLE AVANT ÉCRITURE');
+console.log('✅ V10.9 BOUTON BLOQUER PAR PATRON');
