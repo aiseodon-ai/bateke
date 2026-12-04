@@ -70,20 +70,19 @@ async function checkAboBoutique(boutique, patronData, patronId){
 }
 
 function goAbonnement(boutique, pid, expireVal, joursRetard, msgEl){
-  // V8.9 : BLOCAGE IMMÉDIAT ET TOTAL. Avant, on ne masquait le body que si loginDiv était à none.
-  // Or au chargement, le login est encore ouvert, donc le tableau restait visible 5 min.
-  // Maintenant on masque toujours, dès que expiré est établi.
   if(window.BATEKE_BLOCKED) return;
   window.BATEKE_BLOCKED = true;
   let url = `/bateke/abonnement/?boutique=${encodeURIComponent(boutique)}&patron=${encodeURIComponent(pid)}&expire=${expireVal||0}`;
   try{ if(window.db) window.db.ref().off(); }catch(e){}
-  document.body.innerHTML = '<div style="font-family:Inter,sans-serif;text-align:center;padding:50px 20px"><h2 style="color:#ef4444">🚫 ' + boutique + ' BLOQUÉ</h2><p>Abonnement expiré depuis ' + (joursRetard||0) + 'j</p><p>Expire : ' + (expireVal ? new Date(expireVal).toLocaleDateString() : 'JAMAIS PAYÉ') + '</p><p>Redirection vers le paiement...</p><a href="' + url + '" style="display:inline-block;margin-top:16px;background:#22c55e;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-weight:900">💳 PAYER 15.000 FC - RÉACTIVER</a></div>';
+  // V8.10 : bouton pour choisir une AUTRE boutique. Un patron a plusieurs boutiques,
+  // chaque boutique a son abonnement. Testsho2 expirée ne doit pas bloquer Menkao2 à jour.
+  document.body.innerHTML = '<div style="font-family:Inter,sans-serif;text-align:center;padding:50px 20px"><h2 style="color:#ef4444">🚫 ' + boutique + ' BLOQUÉ</h2><p>Abonnement expiré depuis ' + (joursRetard||0) + 'j</p><p>Expire : ' + (expireVal ? new Date(expireVal).toLocaleDateString() : 'JAMAIS PAYÉ') + '</p><p style="color:#666;font-size:13px">Cette boutique est bloquée. Tes autres boutiques à jour restent accessibles.</p><a href="' + url + '" style="display:inline-block;margin-top:16px;background:#22c55e;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-weight:900">💳 PAYER 15.000 FC - RÉACTIVER ' + boutique + '</a><br><button onclick="window.BATEKE_BLOCKED=false; location.reload();" style="margin-top:14px;background:#111;color:#fff;padding:12px 20px;border-radius:12px;border:0;font-weight:900;cursor:pointer">↩️ Choisir une autre boutique</button><br><small style="color:#888">Tu pourras ouvrir une boutique à jour.</small></div>';
   if(msgEl){
     msgEl.style.color='red';
     let title = !expireVal || expireVal===0 ? `🚫 ${boutique} JAMAIS PAYÉ` : `🚫 ${boutique} BLOQUÉ depuis ${joursRetard||0}j`;
     msgEl.innerHTML = `${title}<br><small>Expire: ${expireVal?new Date(expireVal).toLocaleDateString():'JAMAIS'}</small><br><a href="${url}" style="display:block;margin-top:10px;background:#22c55e;color:#fff;padding:14px;border-radius:12px;text-align:center;text-decoration:none;font-weight:900;font-size:14px">💳 PAYER 15.000 FC - RÉACTIVER MAINTENANT</a><br><small style="color:#888">Redirection auto dans 3s...</small>`;
   }
-  setTimeout(()=>{ location.href=url; }, 3500);
+  setTimeout(()=>{ if(window.BATEKE_BLOCKED) location.href=url; }, 3500);
 }
 
 // V8.9 : boutiqueForcee en paramètre. Si on ne la donne pas, on prend STATE.SHOP en PRIORITÉ,
@@ -93,8 +92,12 @@ export async function checkAboCurrentBoutique(boutiqueForcee){
   try{
     let sess = null;
     try{ sess = JSON.parse(localStorage.getItem('patron_session') || 'null'); }catch(e){}
-    let boutique = boutiqueForcee || window.STATE?.SHOP || window.SHOP || STATE.SHOP || STATE.BOUTIQUE || STATE.CURRENT_SHOP || sess?.boutique || sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE');
-    let pin = sessionStorage.getItem('BATEKE_PIN') || sess?.pin || localStorage.getItem('BATEKE_LAST_PIN');
+    // V8.10 : STATE.SHOP en priorité, c'est la boutique affichée maintenant, pas la dernière.
+    let boutique = boutiqueForcee || window.STATE?.SHOP || window.SHOP || STATE.SHOP || STATE.BOUTIQUE || STATE.CURRENT_SHOP || sessionStorage.getItem('BATEKE_BOUTIQUE');
+    // V8.10 : PIN = SESSION SEULEMENT. Plus de fallback localStorage.
+    // Sinon au lancement sans PIN, on contrôle avec le PIN d'hier et on bloque avant même le login.
+    // Le fallback localStorage n'est autorisé que si on nous donne explicitement la boutique (après login / après changement de boutique).
+    let pin = sessionStorage.getItem('BATEKE_PIN') || (boutiqueForcee ? (sess?.pin || localStorage.getItem('BATEKE_LAST_PIN')) : null);
     if(!boutique || !pin) return true;
     if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return true;
     if(window.BATEKE_ABO_BYPASS) return true;
@@ -404,7 +407,9 @@ let _aboListenerDoneFor = null;
 async function _autoCheckAboPatron(){
   if(_aboAutoCheckDone) return;
   let hasSession = false;
-  try{ hasSession = !!(sessionStorage.getItem('BATEKE_PIN') || localStorage.getItem('patron_session') || localStorage.getItem('BATEKE_LAST_PIN')); }catch(e){}
+  // V8.10 : SESSION = sessionStorage SEULEMENT. localStorage = souvenir d'hier, pas une connexion.
+// Sans ça, au lancement sans PIN, on bloquait déjà sur la dernière boutique expirée.
+try{ hasSession = !!sessionStorage.getItem('BATEKE_PIN'); }catch(e){}
   if(!hasSession) return;
   if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
   if(location.pathname.includes('/abonnement')) return;
