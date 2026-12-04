@@ -388,12 +388,13 @@ window.exitSupport = function(){
 };
 
 // === V8.5 - AUTO-CONTRÔLE PATRON DÉJÀ CONNECTÉ ===
-// CORRIGÉ MINIMAL : boutique DÉJÀ expirée = blocage immédiat au chargement.
-// Avant, on tirait 3 fois à l'aveugle à 1s / 2s / 3,5s sans attendre le résultat.
-// Si les 3 rataient, on attendait le setInterval 5 min.
-// Maintenant : 1 seul contrôle, en await, dès que window.db est prêt.
+// CORRIGÉ : attendre l'auth anonyme AVANT de lire Firebase.
+// C'était ça qui nous échappait : au chargement, firebase.auth().currentUser est encore null.
+// checkAboCurrentBoutique() lisait Firebase sans auth, ça échouait, son catch retournait true = pas de blocage.
+// Seul le setInterval 5 min, après que initApp ait fait signInAnonymously(), réussissait.
+// Maintenant : on fait exactement comme loginPat() : signInAnonymously() d'abord, puis 1 seul contrôle en await.
 // Le setInterval 5 min reste, il sert pour une page DÉJÀ ouverte où l'expiration arrive après.
-// Aucune autre fonction du fichier n'est touchée. Logique SAAS inchangée.
+// Aucune autre fonction du fichier n'est touchée.
 let _aboAutoCheckDone = false;
 async function _autoCheckAboPatron(){
   if(_aboAutoCheckDone) return;
@@ -405,9 +406,19 @@ async function _autoCheckAboPatron(){
   if(window.BATEKE_ABO_BYPASS) return;
   if(!window.db){ setTimeout(_autoCheckAboPatron, 200); return; }
   _aboAutoCheckDone = true;
-  // Boutique déjà expirée : on contrôle tout de suite, on attend le résultat.
-  // checkAboCurrentBoutique() est ta fonction d'origine, inchangée.
-  // Si elle retourne false, goAbonnement() a déjà bloqué.
+  // 1. Attendre que Firebase soit prêt ET que l'auth anonyme soit faite, comme dans loginPat()
+  try{
+    let tries = 0;
+    while(tries < 50){
+      if(window.firebase && firebase.auth && firebase.auth().currentUser) break;
+      if(window.firebase && firebase.auth && !firebase.auth().currentUser){
+        try{ await firebase.auth().signInAnonymously(); break; }catch(e){}
+      }
+      await new Promise(r=>setTimeout(r, 200));
+      tries++;
+    }
+  }catch(e){}
+  // 2. Boutique déjà expirée : 1 seul contrôle, en await, maintenant que la lecture Firebase peut réussir
   try{ await checkAboCurrentBoutique(); }catch(e){}
 }
 if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', _autoCheckAboPatron); } else { _autoCheckAboPatron(); }
