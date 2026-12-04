@@ -388,12 +388,14 @@ window.exitSupport = function(){
 };
 
 // === V8.5 - AUTO-CONTRÔLE PATRON DÉJÀ CONNECTÉ ===
-// C'est le fix du bug. Avant, ce bloc n'existait pas.
-// Cas : patron connecté hier, abonnement expire la nuit, il recharge ce matin.
-// Il est auto-connecté via patron_session, il ne passe JAMAIS par loginPat().
-// Donc on contrôle ici, dès que Firebase est prêt, avant que le tableau ne s'affiche.
+// CORRIGÉ MINIMAL : boutique DÉJÀ expirée = blocage immédiat au chargement.
+// Avant, on tirait 3 fois à l'aveugle à 1s / 2s / 3,5s sans attendre le résultat.
+// Si les 3 rataient, on attendait le setInterval 5 min.
+// Maintenant : 1 seul contrôle, en await, dès que window.db est prêt.
+// Le setInterval 5 min reste, il sert pour une page DÉJÀ ouverte où l'expiration arrive après.
+// Aucune autre fonction du fichier n'est touchée. Logique SAAS inchangée.
 let _aboAutoCheckDone = false;
-function _autoCheckAboPatron(){
+async function _autoCheckAboPatron(){
   if(_aboAutoCheckDone) return;
   let hasSession = false;
   try{ hasSession = !!(sessionStorage.getItem('BATEKE_PIN') || localStorage.getItem('patron_session') || localStorage.getItem('BATEKE_LAST_PIN')); }catch(e){}
@@ -401,19 +403,16 @@ function _autoCheckAboPatron(){
   if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
   if(location.pathname.includes('/abonnement')) return;
   if(window.BATEKE_ABO_BYPASS) return;
-  if(!window.db){ setTimeout(_autoCheckAboPatron, 500); return; }
+  if(!window.db){ setTimeout(_autoCheckAboPatron, 200); return; }
   _aboAutoCheckDone = true;
-  // On réessaie 3 fois à 1s, 2s, 3s : le temps que initApp() cache le login et mette la session
-  [1000, 2000, 3500].forEach((delai)=>{
-    setTimeout(async ()=>{
-      try{ await checkAboCurrentBoutique(); }catch(e){}
-    }, delai);
-  });
+  // Boutique déjà expirée : on contrôle tout de suite, on attend le résultat.
+  // checkAboCurrentBoutique() est ta fonction d'origine, inchangée.
+  // Si elle retourne false, goAbonnement() a déjà bloqué.
+  try{ await checkAboCurrentBoutique(); }catch(e){}
 }
 if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', _autoCheckAboPatron); } else { _autoCheckAboPatron(); }
-// Re-contrôle toutes les 5 min : abonnement qui expire pendant que l'onglet est ouvert
+// Gardé tel quel : page déjà ouverte, expiration qui arrive pendant que l'onglet est ouvert
 setInterval(()=>{ try{ if(sessionStorage.getItem('DG_SUPPORT_MODE')!=='1' && !location.pathname.includes('/abonnement')) checkAboCurrentBoutique(); }catch(e){} }, 5*60*1000);
-
 window.loginPat = loginPat;
 window.logoutPat = logoutPat;
 console.log("✅ auth.js V8.5 SAFE SAAS PER-PIN + SUPPORT AUTORISÉ PAR PATRON + AUTO-CONTRÔLE ABO PATRON CONNECTÉ");
