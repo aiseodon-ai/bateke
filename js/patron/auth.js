@@ -1,12 +1,15 @@
-// js/patron/auth.js - V8.9 IMMÉDIAT - Basé sur V8.5 STABLE que tu as collé
-// CORRIGÉ V8.9 : Blocage IMMÉDIAT dès que expiré établi. Avant, le contrôle à 1s/2s/3,5s
-// contrôlait Menkao2 (localStorage) au lieu de Testsho2 (STATE.SHOP), et goAbonnement()
-// ne masquait pas le body si le login était encore ouvert. Résultat : il fallait attendre
-// le setInterval 5 min pour être bloqué. Maintenant : 1 seul contrôle await + écouteur temps réel.
+// js/patron/auth.js - V8.11 SAAS ISOLÉ - Basé sur ta V8.5 collée
+// CORRIGÉ V8.11 :
+// 1. checkAboCurrentBoutique(pin, boutique) exige les 2 en paramètres, ne devine plus dans le storage.
+// 2. Si boutique n'appartient pas à ce PIN, on ne bloque JAMAIS (retourne NON_PROPRIÉTAIRE).
+// 3. loginPat ne choisit que dans les boutiques DU patron qui vient de taper son PIN.
+// 4. Auto-contrôle : seulement si sessionStorage PIN + sessionStorage BOUTIQUE existent ensemble (même session, même patron). Jamais localStorage seul.
+// 5. goAbonnement masque toujours le body + bouton "Choisir une autre de MES boutiques".
+// 6. logoutPat efface BATEKE_BOUTIQUE + patron_session pour ne pas contaminer le patron suivant.
 // RÈGLES SAAS :
 // 1. mustChangePin = SACRÉ. DG ne connait jamais le vrai PIN.
-// 2. Abonnement = PAR BOUTIQUE.
-// 3. Badge et verrou regardent LA MÊME boutique.
+// 2. Abonnement = PAR BOUTIQUE, ET PAR PATRON PROPRIÉTAIRE.
+// 3. Badge et verrou regardent LA MÊME boutique DU MÊME patron.
 import { STATE } from '../core/state.js';
 import { setPresenceOnline, setPresenceOffline } from '../core/presence.js';
 
@@ -46,16 +49,23 @@ function getDelaiGlobal(){
 function incTotalEchec(){ let v = parseInt(localStorage.getItem('bateke_total_echec_patron') || '0') + 1; localStorage.setItem('bateke_total_echec_patron', String(v)); setTimeout(()=>{ let c = parseInt(localStorage.getItem('bateke_total_echec_patron') || '0'); if(c>0) localStorage.setItem('bateke_total_echec_patron', String(c-1)); }, 10*60*1000); }
 function resetTotalEchec(){ localStorage.removeItem('bateke_total_echec_patron'); }
 
-// --- VERROU PAR BOUTIQUE ---
+// --- VERROU PAR BOUTIQUE ET PAR PATRON PROPRIÉTAIRE ---
+// Retourne { owned: bool, expire: number }
+// Si owned === false, l'appelant ne doit JAMAIS bloquer. C'est le fix SAAS.
 async function checkAboBoutique(boutique, patronData, patronId){
+  let owned = false;
+  if(patronData.boutiques && patronData.boutiques[boutique]) owned = true;
+  else if(patronData.boutique && patronData.boutique === boutique) owned = true;
+  if(!owned){
+    console.log("🔍 ABO CHECK SAAS", boutique, "n'appartient PAS à", patronId, "-> PAS DE BLOCAGE");
+    return { owned: false, expire: 0 };
+  }
   let expirePatron = 0;
   try{
     if(patronData.boutiques && patronData.boutiques[boutique] && patronData.boutiques[boutique].expire){
       expirePatron = patronData.boutiques[boutique].expire;
     } else if(patronData.boutique === boutique && patronData.abonnement_fin){
       expirePatron = patronData.abonnement_fin;
-    } else {
-      expirePatron = 0;
     }
   }catch(e){}
   let expireShop = 0;
@@ -65,18 +75,17 @@ async function checkAboBoutique(boutique, patronData, patronId){
     if(typeof expireShop === 'string') expireShop = parseInt(expireShop,10) || new Date(expireShop).getTime() || 0;
   }catch(e){}
   let expireFinal = Math.max(expirePatron, expireShop);
-  console.log("🔍 ABO CHECK", boutique, "patronBoutique:", expirePatron, "shop:", expireShop, "final:", expireFinal, new Date(expireFinal).toLocaleDateString());
-  return expireFinal;
+  console.log("🔍 ABO CHECK", boutique, "propriétaire:", patronId, "patronBoutique:", expirePatron, "shop:", expireShop, "final:", expireFinal, new Date(expireFinal).toLocaleDateString());
+  return { owned: true, expire: expireFinal };
 }
 
 function goAbonnement(boutique, pid, expireVal, joursRetard, msgEl){
   if(window.BATEKE_BLOCKED) return;
   window.BATEKE_BLOCKED = true;
   let url = `/bateke/abonnement/?boutique=${encodeURIComponent(boutique)}&patron=${encodeURIComponent(pid)}&expire=${expireVal||0}`;
+  // V8.11 : on masque TOUJOURS le body, même si le login est encore ouvert. Avant, si login visible, le tableau restait visible.
   try{ if(window.db) window.db.ref().off(); }catch(e){}
-  // V8.10 : bouton pour choisir une AUTRE boutique. Un patron a plusieurs boutiques,
-  // chaque boutique a son abonnement. Testsho2 expirée ne doit pas bloquer Menkao2 à jour.
-  document.body.innerHTML = '<div style="font-family:Inter,sans-serif;text-align:center;padding:50px 20px"><h2 style="color:#ef4444">🚫 ' + boutique + ' BLOQUÉ</h2><p>Abonnement expiré depuis ' + (joursRetard||0) + 'j</p><p>Expire : ' + (expireVal ? new Date(expireVal).toLocaleDateString() : 'JAMAIS PAYÉ') + '</p><p style="color:#666;font-size:13px">Cette boutique est bloquée. Tes autres boutiques à jour restent accessibles.</p><a href="' + url + '" style="display:inline-block;margin-top:16px;background:#22c55e;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-weight:900">💳 PAYER 15.000 FC - RÉACTIVER ' + boutique + '</a><br><button onclick="window.BATEKE_BLOCKED=false; location.reload();" style="margin-top:14px;background:#111;color:#fff;padding:12px 20px;border-radius:12px;border:0;font-weight:900;cursor:pointer">↩️ Choisir une autre boutique</button><br><small style="color:#888">Tu pourras ouvrir une boutique à jour.</small></div>';
+  document.body.innerHTML = '<div style="font-family:Inter,sans-serif;text-align:center;padding:50px 20px"><h2 style="color:#ef4444">🚫 ' + boutique + ' BLOQUÉ</h2><p>Abonnement expiré depuis ' + (joursRetard||0) + 'j</p><p>Expire : ' + (expireVal ? new Date(expireVal).toLocaleDateString() : 'JAMAIS PAYÉ') + '</p><p style="color:#666;font-size:13px">Seule cette boutique est bloquée. Tes autres boutiques à jour restent accessibles.</p><a href="' + url + '" style="display:inline-block;margin-top:16px;background:#22c55e;color:#fff;padding:14px 22px;border-radius:12px;text-decoration:none;font-weight:900">💳 PAYER 15.000 FC - RÉACTIVER ' + boutique + '</a><br><button onclick="window.BATEKE_BLOCKED=false; sessionStorage.removeItem(\'BATEKE_BOUTIQUE\'); localStorage.removeItem(\'BATEKE_BOUTIQUE\'); location.reload();" style="margin-top:14px;background:#111;color:#fff;padding:12px 20px;border-radius:12px;border:0;font-weight:900;cursor:pointer">↩️ Choisir une autre de MES boutiques</button></div>';
   if(msgEl){
     msgEl.style.color='red';
     let title = !expireVal || expireVal===0 ? `🚫 ${boutique} JAMAIS PAYÉ` : `🚫 ${boutique} BLOQUÉ depuis ${joursRetard||0}j`;
@@ -85,19 +94,13 @@ function goAbonnement(boutique, pid, expireVal, joursRetard, msgEl){
   setTimeout(()=>{ if(window.BATEKE_BLOCKED) location.href=url; }, 3500);
 }
 
-// V8.9 : boutiqueForcee en paramètre. Si on ne la donne pas, on prend STATE.SHOP en PRIORITÉ,
-// puis patron_session.boutique, puis storage. Avant, on prenait sessionStorage puis localStorage,
-// qui était encore Menkao2 au chargement, alors que STATE.SHOP était déjà Testsho2.
-export async function checkAboCurrentBoutique(boutiqueForcee){
+// V8.11 : exige (pin, boutique) en paramètres. Si on ne les donne pas, on ne bloque pas.
+// C'est l'appelant (loginPat qui vient de vérifier le PIN, ou selectShop qui vient de choisir la boutique) qui fournit le couple.
+export async function checkAboCurrentBoutique(pinForce, boutiqueForcee){
   try{
-    let sess = null;
-    try{ sess = JSON.parse(localStorage.getItem('patron_session') || 'null'); }catch(e){}
-    // V8.10 : STATE.SHOP en priorité, c'est la boutique affichée maintenant, pas la dernière.
-    let boutique = boutiqueForcee || window.STATE?.SHOP || window.SHOP || STATE.SHOP || STATE.BOUTIQUE || STATE.CURRENT_SHOP || sessionStorage.getItem('BATEKE_BOUTIQUE');
-    // V8.10 : PIN = SESSION SEULEMENT. Plus de fallback localStorage.
-    // Sinon au lancement sans PIN, on contrôle avec le PIN d'hier et on bloque avant même le login.
-    // Le fallback localStorage n'est autorisé que si on nous donne explicitement la boutique (après login / après changement de boutique).
-    let pin = sessionStorage.getItem('BATEKE_PIN') || (boutiqueForcee ? (sess?.pin || localStorage.getItem('BATEKE_LAST_PIN')) : null);
+    let pin = pinForce || sessionStorage.getItem('BATEKE_PIN');
+    let boutique = boutiqueForcee || sessionStorage.getItem('BATEKE_BOUTIQUE');
+    // Pas de couple complet = pas de blocage. On ne devine jamais avec localStorage.
     if(!boutique || !pin) return true;
     if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return true;
     if(window.BATEKE_ABO_BYPASS) return true;
@@ -105,7 +108,9 @@ export async function checkAboCurrentBoutique(boutiqueForcee){
     let snap = await window.db.ref('patrons/'+pin).once('value');
     if(!snap.exists()) return true;
     let patronData = snap.val();
-    let expireFinal = await checkAboBoutique(boutique, patronData, pin);
+    let res = await checkAboBoutique(boutique, patronData, pin);
+    if(!res.owned) return true; // Pas à lui = pas de blocage SAAS
+    let expireFinal = res.expire;
     let now = Date.now();
     if(!expireFinal || expireFinal < now){
       let joursRetard = expireFinal ? Math.ceil((now - expireFinal)/86400000) : 0;
@@ -283,8 +288,13 @@ export async function loginPat(){
 
   if(patronData.actif===false){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='❌ PIN bloqué - Abonnement expiré'; } return; }
   
-  let boutiqueAOuvrir = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || patronData.boutique || Object.keys(patronData.boutiques||{})[0];
-  if(!boutiqueAOuvrir){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='❌ Aucune boutique assignée - Contact DG'; } return; }
+  // V8.11 SAAS : boutique à ouvrir = UNIQUEMENT parmi LES boutiques de CE patron.
+  // Avant, on prenait sessionStorage / localStorage qui pouvait être la boutique de l'ancien patron.
+  let mesBoutiques = Object.keys(patronData.boutiques || {});
+  if(patronData.boutique && !mesBoutiques.includes(patronData.boutique)) mesBoutiques.push(patronData.boutique);
+  if(mesBoutiques.length === 0){ if(msgEl){ msgEl.style.color='red'; msgEl.innerText='❌ Aucune boutique assignée - Contact DG'; } return; }
+  let boutiqueSouhaitee = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE');
+  let boutiqueAOuvrir = mesBoutiques.includes(boutiqueSouhaitee) ? boutiqueSouhaitee : mesBoutiques[0];
 
   if(patronData.mustChangePin === true){
     sessionStorage.setItem('BATEKE_MUST_CHANGE_PIN','1');
@@ -297,7 +307,9 @@ export async function loginPat(){
     return;
   }
 
-  let expireFinal = await checkAboBoutique(boutiqueAOuvrir, patronData, patronIdFound);
+  // V8.11 : on passe le couple exact (patronIdFound, boutiqueAOuvrir) qui appartient à ce patron
+  let resAbo = await checkAboBoutique(boutiqueAOuvrir, patronData, patronIdFound);
+  let expireFinal = resAbo.expire;
   let now = Date.now();
 
   if(!expireFinal || expireFinal===0){
@@ -352,9 +364,11 @@ window.changePinForce = async function(){
 };
 
 export function logoutPat(){
+  // V8.11 SAAS : on efface aussi la boutique et la session, sinon le patron suivant hérite de la boutique de l'ancien.
   try{ setPresenceOffline(); }catch(e){}
   sessionStorage.clear();
   localStorage.removeItem('BATEKE_PIN'); localStorage.removeItem('BATEKE_ROLE'); localStorage.removeItem('BATEKE_LAST_PIN');
+  localStorage.removeItem('BATEKE_BOUTIQUE'); localStorage.removeItem('CURRENT_SHOP'); localStorage.removeItem('patron_session');
   let pinEl = document.getElementById('pinPat'); if(pinEl) pinEl.value='';
   try{ firebase.auth().signOut().finally(()=>location.reload()); }catch(e){ location.reload(); }
 }
@@ -387,11 +401,12 @@ window.exitSupport = function(){
   location.href='https://aiseodon-ai.github.io/bateke/superadmin/';
 };
 
-// === V8.9 - BLOCAGE IMMÉDIAT, PAS 5 MIN ===
-// Avant : 3 setTimeout à l'aveugle + setInterval 5 min. Si les 3 rataient (Firebase pas prêt,
-// boutique encore Menkao2), on attendait 5 min.
-// Maintenant : on ATTEND Firebase (promesse), on fait UN contrôle await, puis on écoute
-// en temps réel shops/<boutique>/abonnements/expire. Dès que Firebase dit expiré, on bloque.
+// === V8.11 - AUTO-CONTRÔLE = MÊME SESSION SEULEMENT, 1 SEUL CONTRÔLE ===
+// Avant : hasSession = localStorage patron_session OU LAST_PIN, donc blocage au lancement sans PIN,
+// avec le couple PIN/boutique d'hier. Et 3 tirs + interval 5 min avec la même devinette.
+// Maintenant : on ne contrôle que si sessionStorage a LE PIN ET LA BOUTIQUE ensemble.
+// C'est la preuve que c'est la même session, le même patron, qui a déjà tapé son PIN.
+// Et on ne fait qu'UN seul contrôle en await, après Firebase prêt. Pas de tirs à l'aveugle.
 function waitForDb(){
   return new Promise((resolve)=>{
     let tries = 0;
@@ -403,44 +418,35 @@ function waitForDb(){
   });
 }
 let _aboAutoCheckDone = false;
-let _aboListenerDoneFor = null;
 async function _autoCheckAboPatron(){
   if(_aboAutoCheckDone) return;
-  let hasSession = false;
-  // V8.10 : SESSION = sessionStorage SEULEMENT. localStorage = souvenir d'hier, pas une connexion.
-// Sans ça, au lancement sans PIN, on bloquait déjà sur la dernière boutique expirée.
-try{ hasSession = !!sessionStorage.getItem('BATEKE_PIN'); }catch(e){}
-  if(!hasSession) return;
+  // Même session seulement : PIN + BOUTIQUE en sessionStorage. localStorage ne compte pas.
+  let pinSess = sessionStorage.getItem('BATEKE_PIN');
+  let boutiqueSess = sessionStorage.getItem('BATEKE_BOUTIQUE');
+  if(!pinSess || !boutiqueSess) return;
   if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
   if(location.pathname.includes('/abonnement')) return;
   if(window.BATEKE_ABO_BYPASS) return;
   _aboAutoCheckDone = true;
   let okDb = await waitForDb();
   if(!okDb) return;
-  // 1 seul contrôle immédiat, en await, pas 3 tirs à l'aveugle
-  let ok = await checkAboCurrentBoutique();
-  if(!ok) return; // Déjà bloqué par goAbonnement, on ne va pas plus loin
-  // Écouteur temps réel : dès que expire change / est établi expiré, on bloque tout de suite
-  try{
-    let sess = JSON.parse(localStorage.getItem('patron_session') || 'null');
-    let boutique = window.STATE?.SHOP || window.SHOP || STATE.SHOP || sess?.boutique || sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE');
-    if(boutique && _aboListenerDoneFor !== boutique){
-      _aboListenerDoneFor = boutique;
-      window.db.ref('shops/'+boutique+'/abonnements/expire').on('value', (snap)=>{
-        let exp = snap.val() || 0;
-        if(typeof exp === 'string') exp = parseInt(exp,10) || new Date(exp).getTime() || 0;
-        if(exp && exp < Date.now() && !window.BATEKE_BLOCKED && sessionStorage.getItem('DG_SUPPORT_MODE')!=='1'){
-          console.log("🔴 ABO TEMPS RÉEL", boutique, "expiré:", new Date(exp).toLocaleDateString(), "-> blocage immédiat");
-          checkAboCurrentBoutique(boutique);
-        }
-      });
-    }
-  }catch(e){}
+  // Un seul contrôle, avec le couple exact de cette session
+  await checkAboCurrentBoutique(pinSess, boutiqueSess);
 }
 if(document.readyState === 'loading'){ document.addEventListener('DOMContentLoaded', _autoCheckAboPatron); } else { _autoCheckAboPatron(); }
-// Secours seulement, pas le mécanisme principal : 5 min si l'onglet reste ouvert et que l'écouteur rate
-setInterval(()=>{ try{ if(!window.BATEKE_BLOCKED && sessionStorage.getItem('DG_SUPPORT_MODE')!=='1' && !location.pathname.includes('/abonnement')) checkAboCurrentBoutique(); }catch(e){} }, 5*60*1000);
+// Secours : re-contrôle le MÊME couple session (PIN + boutique en sessionStorage), jamais localStorage.
+// Si l'abonnement expire pendant que l'onglet est ouvert, ça bloque. Si la session change, ça ne bloque pas l'autre patron.
+setInterval(()=>{
+  try{
+    if(window.BATEKE_BLOCKED) return;
+    if(sessionStorage.getItem('DG_SUPPORT_MODE')==='1') return;
+    if(location.pathname.includes('/abonnement')) return;
+    let pinSess = sessionStorage.getItem('BATEKE_PIN');
+    let boutiqueSess = sessionStorage.getItem('BATEKE_BOUTIQUE');
+    if(pinSess && boutiqueSess) checkAboCurrentBoutique(pinSess, boutiqueSess);
+  }catch(e){}
+}, 5*60*1000);
 
 window.loginPat = loginPat;
 window.logoutPat = logoutPat;
-console.log("✅ auth.js V8.9 IMMÉDIAT - BLOCAGE DÈS QUE EXPIRÉ ÉTABLI, PAS 5 MIN");
+console.log("✅ auth.js V8.11 SAAS ISOLÉ - COUPLE (PIN, BOUTIQUE) VÉRIFIÉ, PAS DE DEVINETTE");
