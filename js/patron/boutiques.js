@@ -130,7 +130,26 @@ export function toggleBlockShop(shop, shouldBlock){
   });
 }
 
-export function selectShop(shop){
+export async function selectShop(shop){
+  if(!shop) return;
+  // CORRIGÉ BADGE INSTANTANÉ : on efface le cache PÉRIMÉ pour CETTE boutique seulement,
+  // on relit Firebase tout de suite, on met à jour CURRENT_VENDEUR, puis on affiche.
+  // Avant, renderBoutiques() lisait CACHE_EXPIRE[shop] qui ne s'effaçait jamais,
+  // et CURRENT_VENDEUR.expire restait celui du login. D'où le badge en retard de quelques minutes.
+  // On ne touche à rien d'autre : même SHOPS_LIST, même logique SAAS, même pause.
+  try{ delete CACHE_EXPIRE[shop]; delete CACHE_PAUSE[shop]; }catch(e){}
+  try{ await fetchExpire(shop); }catch(e){}
+  // Badge du haut : il lit CURRENT_VENDEUR.expire / joursRestants. On les recalcule pour LA boutique choisie.
+  try{
+    let v = window.CURRENT_VENDEUR || STATE.CURRENT_VENDEUR;
+    if(v){
+      let exp = CACHE_EXPIRE[shop] || 0;
+      v.boutique = shop; v.BOUTIQUE = shop; v.SHOP = shop;
+      v.expire = exp;
+      v.joursRestants = exp ? Math.ceil((exp - Date.now())/86400000) : -999;
+      STATE.CURRENT_VENDEUR = v; window.CURRENT_VENDEUR = v;
+    }
+  }catch(e){}
   if(CACHE_PAUSE[shop]){ if(!confirm(`⏸️ ${shop} est en PAUSE (bloquée par toi).\nTu veux quand même l'ouvrir pour gérer?`)) return; }
   if(window.STATE && window.STATE.setShop) window.STATE.setShop(shop);
   else if(STATE && STATE.setShop) STATE.setShop(shop);
@@ -142,12 +161,10 @@ export function selectShop(shop){
   try{ renderBoutiques(); }catch(e){}
   // CORRECTION V4.9.28 DG : Recharger IA au changement de boutique, comme les autres onglets
   try{
-    // Si tu as une fonction globale IA qui recharge tout, on l'appelle en priorité
     if(typeof window.refreshIA === 'function') window.refreshIA();
     else if(typeof window.IA_reload === 'function') window.IA_reload();
     else if(typeof window.renderIA === 'function') window.renderIA();
     else {
-      // Sinon, on prévient l'onglet IA par un événement, il se rechargera tout seul
       window.dispatchEvent(new CustomEvent('menkao-shop-changed', {detail:{shop:shop}}));
     }
   }catch(e){ console.log('IA reload shop', e); }
@@ -158,9 +175,10 @@ export async function switchShop(){
   let nouvelleBoutique = sel.value;
   let ancienneBoutique = sessionStorage.getItem('BATEKE_BOUTIQUE') || localStorage.getItem('BATEKE_BOUTIQUE') || nouvelleBoutique;
 
-  // Si c'est la même boutique, on ne re-contrôle pas
+  // Si c'est la même boutique, on passe quand même par selectShop, pour que le badge se recalcule tout de suite.
+  // Avant, on appelait selectShop sans recalcul, donc le badge restait sur l'ancienne valeur.
   if(nouvelleBoutique === ancienneBoutique){
-    selectShop(nouvelleBoutique);
+    await selectShop(nouvelleBoutique);
     return;
   }
 
@@ -185,8 +203,8 @@ export async function switchShop(){
     return;
   }
 
-  // Payée : on ouvre vraiment la boutique
-  selectShop(nouvelleBoutique);
+  // Payée : on ouvre vraiment la boutique, avec badge recalculé tout de suite
+  await selectShop(nouvelleBoutique);
 }
 export function createShop(){ let n=document.getElementById('newShop').value.trim(); if(!n) return; let sid=n.replace(/[^a-zA-Z0-9_-]/g,'')||n; if(window.ALL_DATA && window.ALL_DATA[sid]){ alert('Existe déjà'); return; } firebase.database().ref('shops/'+sid+'/config').set({nom:n,id:sid,created:new Date().toISOString(),owner:localStorage.getItem('BATEKE_PIN')||''}).then(()=> firebase.database().ref('shops/'+sid+'/abonnements').set({expire:0, statut:'bloqué'})).then(()=>{ alert('✅ Créée: '+n+' (à payer)'); location.reload(); }); }
 export function payerBoutique(shop){ let tx=prompt(`Payer pour ${shop} - TX ID:`); if(!tx) return; let phone=prompt('Numéro payeur:'); firebase.database().ref('paiements_abonnements').push({boutique:shop, transactionId:tx.trim(), phonePayer:phone||'', patronId:localStorage.getItem('BATEKE_PIN')||'', montant:10000, reseau:'à vérifier', statut:'en_attente', date:Date.now()}).then(()=> alert(`✅ Demande envoyée pour ${shop}.`)); }
