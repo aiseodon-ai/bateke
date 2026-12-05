@@ -132,6 +132,10 @@ export function toggleBlockShop(shop, shouldBlock){
 
 export async function selectShop(shop){
   if(!shop) return;
+  // PAUSE D'ABORD, AVANT de toucher au cache / CURRENT_VENDEUR.
+  // Avant, si tu annulais le confirm PAUSE, CURRENT_VENDEUR était déjà changé vers la nouvelle boutique, alors que STATE.SHOP restait sur l'ancienne.
+  try{ if(CACHE_PAUSE[shop] === undefined) await fetchExpire(shop); }catch(e){}
+  if(CACHE_PAUSE[shop]){ if(!confirm(`⏸️ ${shop} est en PAUSE (bloquée par toi).\nTu veux quand même l'ouvrir pour gérer?`)) return; }
   // CORRIGÉ BADGE INSTANTANÉ : on efface le cache PÉRIMÉ pour CETTE boutique seulement,
   // on relit Firebase tout de suite, on met à jour CURRENT_VENDEUR, puis on affiche.
   // Avant, renderBoutiques() lisait CACHE_EXPIRE[shop] qui ne s'effaçait jamais,
@@ -150,7 +154,6 @@ export async function selectShop(shop){
       STATE.CURRENT_VENDEUR = v; window.CURRENT_VENDEUR = v;
     }
   }catch(e){}
-  if(CACHE_PAUSE[shop]){ if(!confirm(`⏸️ ${shop} est en PAUSE (bloquée par toi).\nTu veux quand même l'ouvrir pour gérer?`)) return; }
   if(window.STATE && window.STATE.setShop) window.STATE.setShop(shop);
   else if(STATE && STATE.setShop) STATE.setShop(shop);
   else { window.SHOP = shop; localStorage.setItem('patron_shop', shop); }
@@ -202,6 +205,8 @@ export async function switchShop(){
     sel.value = ancienneBoutique;
     sessionStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
     localStorage.setItem('BATEKE_BOUTIQUE', ancienneBoutique);
+    // Badge : on le remet tout de suite sur l'ancienne boutique, on ne laisse pas le badge de la bloquée.
+    try{ if(window.checkAbonnement) window.checkAbonnement(ancienneBoutique); }catch(e){}
     return;
   }
 
